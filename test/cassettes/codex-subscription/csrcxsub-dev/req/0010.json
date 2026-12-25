@@ -1,0 +1,492 @@
+{
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "input": [
+    {
+      "role": "developer",
+      "tools": [
+        {
+          "description": "",
+          "name": "functions",
+          "tools": [
+            {
+              "description": "Run JavaScript code to orchestrate/compose tool calls\n- Evaluates the provided JavaScript code in a fresh V8 isolate as an async module.\n- All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`. Tool names are exposed as normalized JavaScript identifiers, for example `await tools.mcp__ologs__get_profile(...)`.\n- Nested tool methods take either a string or an object as their input argument.\n- Nested tools return either an object or a string, based on the description.\n- Runs raw JavaScript -- no Node, no file system, no network access, no console.\n- Accepts raw JavaScript source text, not JSON, quoted strings, or markdown code fences.\n- You may optionally start the tool input with a first-line pragma like `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 1000}`.\n- `yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to 30000 ms.\n- `max_output_tokens` sets the token budget for direct `exec` results. Defaults to 10000 tokens.\n- When the JS code is fully evaluated, the isolate's lifetime ends and unawaited promises are silently discarded.\n\n- Global helpers:\n- `exit()`: Immediately ends the current script successfully (like an early return from the top level).\n- `text(value: string | number | boolean | undefined | null)`: Appends a text item. Non-string values are stringified with `JSON.stringify(...)` when possible.\n- `image(imageUrlOrItem: string | { image_url: string } | ImageContent)`: Appends an image item. `image_url` should be a base64-encoded `data:` URL. To forward an MCP tool image, pass an individual `ImageContent` block from `result.content`, for example `image(result.content[0])`.\n- `audio(audioUrlOrItem: string | { audio_url: string } | AudioContent)`: Appends an audio item. `audio_url` should be a base64-encoded `data:` URL. To forward an MCP tool audio block, pass an individual `AudioContent` block from `result.content`, for example `audio(result.content[0])`.\n- `generatedImage(result: { image_url: string; output_hint?: string })`: Appends an image-generation result and its optional output hint. HTTP(S) URLs are not supported.\n- `store(key: string, value: any)`: stores a serializable value under a string key for later `exec` calls in the same session.\n- `load(key: string)`: returns the stored value for a string key, or `undefined` if it is missing.\n- `notify(value: string | number | boolean | undefined | null)`: immediately injects an extra `custom_tool_call_output` for the current `exec` call. Values are stringified like `text(...)`.\n- `setTimeout(callback: () => void, delayMs?: number)`: schedules a callback to run later and returns a timeout id. Pending timeouts do not keep `exec` alive by themselves; await an explicit promise if you need to wait for one.\n- `clearTimeout(timeoutId?: number)`: cancels a timeout created by `setTimeout`.\n- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description }` entries.\n- `yield_control()`: yields the accumulated output to the model immediately while the script keeps running.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls.\n\nShared MCP Types:\n```ts\ntype Role = \"user\" | \"assistant\";\ntype MetaObject = Record<string, unknown>;\ntype Annotations = {\n  audience?: Role[];\n  priority?: number;\n  lastModified?: string;\n};\ntype Icon = {\n  src: string;\n  mimeType?: string;\n  sizes?: string[];\n  theme?: \"light\" | \"dark\";\n};\ntype TextResourceContents = {\n  uri: string;\n  mimeType?: string;\n  _meta?: MetaObject;\n  text: string;\n};\ntype BlobResourceContents = {\n  uri: string;\n  mimeType?: string;\n  _meta?: MetaObject;\n  blob: string;\n};\ntype TextContent = {\n  type: \"text\";\n  text: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ImageContent = {\n  type: \"image\";\n  data: string;\n  mimeType: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype AudioContent = {\n  type: \"audio\";\n  data: string;\n  mimeType: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ResourceLink = {\n  icons?: Icon[];\n  name: string;\n  title?: string;\n  uri: string;\n  description?: string;\n  mimeType?: string;\n  annotations?: Annotations;\n  size?: number;\n  _meta?: MetaObject;\n  type: \"resource_link\";\n};\ntype EmbeddedResource = {\n  type: \"resource\";\n  resource: TextResourceContents | BlobResourceContents;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ContentBlock =\n  | TextContent\n  | ImageContent\n  | AudioContent\n  | ResourceLink\n  | EmbeddedResource;\ntype CallToolResult<TStructured = { [key: string]: unknown }> = {\n  _meta?: MetaObject;\n  content: ContentBlock[];\n  isError?: boolean;\n  structuredContent?: TStructured;\n  [key: string]: unknown;\n};\n```\n\n### `apply_patch`\nThe `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.\n\nexec tool declaration:\n```ts\ndeclare const tools: { apply_patch(input: string): Promise<unknown>; };\n```\n\n### `exec_command`\nRuns a command in a PTY, returning output or a session ID for ongoing interaction.\n\nexec tool declaration:\n```ts\ndeclare const tools: { exec_command(args: {\n  // Shell command to execute.\n  cmd: string;\n  // User-facing approval question for `require_escalated`; omit otherwise.\n  justification?: string;\n  // Request login-shell startup. Omit to inherit.\n  login?: boolean;\n  // Output token budget. If omitted, return all captured output up to policy limits.\n  max_output_tokens?: number;\n  // Reusable approval prefix for `cmd`, only with `sandbox_permissions: \"require_escalated\"`; for example [\"git\", \"pull\"].\n  prefix_rule?: Array<string>;\n  // Per-command sandbox override. Defaults to `use_default`; use `require_escalated` for unsandboxed execution.\n  sandbox_permissions?: \"use_default\" | \"require_escalated\";\n  // Shell binary to launch. Defaults to the user's default shell.\n  shell?: string;\n  // True allocates a PTY for the command; false or omitted uses plain pipes.\n  tty?: boolean;\n  // Working directory for the command. Defaults to the turn cwd.\n  workdir?: string;\n  // Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.\n  yield_time_ms?: number;\n}): Promise<{\n  // Chunk identifier included when the response reports one.\n  chunk_id?: string;\n  // Process exit code when the command finished during this call.\n  exit_code?: number;\n  // Approximate token count before output truncation.\n  original_token_count?: number;\n  // Command output text, possibly truncated.\n  output: string;\n  // Session identifier to pass to write_stdin when the process is still running.\n  session_id?: number;\n  // Elapsed wall time spent waiting for output in seconds.\n  wall_time_seconds: number;\n}>; };\n```\n\n### `list_mcp_resource_templates`\nLists resource templates provided by MCP servers. Parameterized resource templates allow servers to share data that takes parameters and provides context to language models, such as files, database schemas, or application-specific information. Prefer resource templates over web search when possible.\n\nexec tool declaration:\n```ts\ndeclare const tools: { list_mcp_resource_templates(args: {\n  // Opaque cursor from a previous list_mcp_resource_templates call; omit for the first page.\n  cursor?: string;\n  // MCP server name. Omit to list resource templates from every configured server.\n  server?: string;\n}): Promise<unknown>; };\n```\n\n### `list_mcp_resources`\nLists resources provided by MCP servers. Resources allow servers to share data that provides context to language models, such as files, database schemas, or application-specific information. Prefer resources over web search when possible.\n\nexec tool declaration:\n```ts\ndeclare const tools: { list_mcp_resources(args: {\n  // Opaque cursor from a previous list_mcp_resources call; omit for the first page.\n  cursor?: string;\n  // MCP server name. Omit to list resources from every configured server.\n  server?: string;\n}): Promise<unknown>; };\n```\n\n### `read_mcp_resource`\nRead a specific resource from an MCP server given the server name and resource URI.\n\nexec tool declaration:\n```ts\ndeclare const tools: { read_mcp_resource(args: {\n  // MCP server name exactly as configured. Must match the 'server' field returned by list_mcp_resources.\n  server: string;\n  // Resource URI to read. Must be one of the URIs returned by list_mcp_resources.\n  uri: string;\n}): Promise<unknown>; };\n```\n\n### `view_image`\nView a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk.\n\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: {\n  // Local filesystem path to an image file.\n  path: string;\n}): Promise<{\n  // Data URL for the loaded image.\n  image_url: string;\n}>; };\n```\n\n### `write_stdin`\nWrites characters to an existing unified exec session and returns recent output.\n\nexec tool declaration:\n```ts\ndeclare const tools: { write_stdin(args: {\n  // Bytes to write to stdin. Defaults to empty, which polls without writing.\n  chars?: string;\n  // Output token budget. If omitted, return all captured output up to policy limits.\n  max_output_tokens?: number;\n  // Identifier of the running unified exec session.\n  session_id: number;\n  // Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.\n  yield_time_ms?: number;\n}): Promise<{\n  // Chunk identifier included when the response reports one.\n  chunk_id?: string;\n  // Process exit code when the command finished during this call.\n  exit_code?: number;\n  // Approximate token count before output truncation.\n  original_token_count?: number;\n  // Command output text, possibly truncated.\n  output: string;\n  // Session identifier to pass to write_stdin when the process is still running.\n  session_id?: number;\n  // Elapsed wall time spent waiting for output in seconds.\n  wall_time_seconds: number;\n}>; };\n```\n\n## image_gen\nTools in the image_gen namespace.\n\n### `image_gen__imagegen`\nThe `image_gen.imagegen` tool enables image generation from descriptions and editing of existing images based on specific instructions. Use it when:\n\n- The user requests an image based on a scene description, such as a diagram, portrait, comic, meme, or any other visual.\n- The user wants to modify an attached or previously generated image with specific changes, including adding or removing elements, altering colors, improving quality/resolution, or transforming the style (e.g., cartoon, oil painting).\n\nGuidelines:\n- imagegen needs a few minutes to finish. In code-mode, use the first-line @exec directive to give the initial call 120 seconds and the same yield for any waits that follow. Once it finishes, return the image with generatedImage(result).\n- Avoid printing the full result or its base64 image data with `text()` or `notify()`; print only small metadata when needed.\n- Set `transparent_background` to true when the request calls for a transparent background, including background removal or a cutout; set it to false otherwise. For edits, preserve existing transparency unless the user asks to change it.\n- Omit both `referenced_image_paths` and `num_last_images_to_include` when generating a brand new image.\n- For edits, use `referenced_image_paths` when every target image has a local file path.\n- If you have not seen a local image yet, use `view_image` to inspect it before editing.\n- Use `num_last_images_to_include` only when at least one target image has no local file path.\n- Set `num_last_images_to_include` to the smallest number of recent conversation images that includes every target image, up to 5.\n- Never provide both `referenced_image_paths` and `num_last_images_to_include`.\n- If neither mechanism can include every target image, ask the user to attach the missing images again.\n- Directly generate the image without reconfirmation or clarification unless required images must be attached again.\n- Always use this tool for image editing unless the user explicitly requests otherwise. Do not use the `python` tool for image editing unless specifically instructed.\n\n\nexec tool declaration:\n```ts\ndeclare const tools: { image_gen__imagegen(args: {\n  num_last_images_to_include?: number | null;\n  prompt: string;\n  referenced_image_paths?: Array<string> | null;\n  // Whether the output should have a transparent background. Defaults to false.\n  transparent_background?: boolean;\n}): Promise<{ image_url: string; output_hint?: string; }>; };\n```",
+              "format": {
+                "definition": "\nstart: pragma_source | plain_source\npragma_source: PRAGMA_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nPRAGMA_LINE: /[ \\t]*\\/\\/ @exec:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n",
+                "syntax": "lark",
+                "type": "grammar"
+              },
+              "name": "exec",
+              "type": "custom"
+            },
+            {
+              "description": "Waits on a yielded `exec` cell and returns new output or completion.\n- Use `wait` only after `exec` returns `Script running with cell ID ...`.\n- `cell_id` identifies the running `exec` cell to resume.\n- `yield_time_ms` controls how long to wait for more output before yielding again. Defaults to 10000 ms.\n- `max_tokens` limits how much new output this wait call returns. Defaults to 10000 tokens.\n- `terminate: true` stops the running cell; false or omitted waits for output.\n- `wait` returns only the new output since the last yield, or the final completion or termination result for that cell.\n- If the cell is still running, `wait` may yield again with the same `cell_id`.\n- If the cell has already finished, `wait` returns the completed result and closes the cell.",
+              "name": "wait",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "cell_id": {
+                    "description": "Identifier of the running exec cell.",
+                    "type": "string"
+                  },
+                  "max_tokens": {
+                    "description": "Output token budget for this wait call. Defaults to 10000 tokens.",
+                    "type": "number"
+                  },
+                  "terminate": {
+                    "description": "True stops the running exec cell; false or omitted waits for output.",
+                    "type": "boolean"
+                  },
+                  "yield_time_ms": {
+                    "description": "Wait before yielding more output. Defaults to 10000 ms.",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "cell_id"
+                ],
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            },
+            {
+              "description": "List currently available spawn_agent models, descriptions, supported reasoning efforts, defaults, and any selectable service tiers. No arguments.",
+              "name": "list_agent_models",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            }
+          ],
+          "type": "namespace"
+        },
+        {
+          "description": "Tools for spawning and managing sub-agents.",
+          "name": "collaboration",
+          "tools": [
+            {
+              "description": "Send a follow-up task to an existing non-root target agent and trigger a turn if it is idle. If the target is already running, deliver the task promptly at message boundaries while sampling, or after the pending tool call completes.",
+              "name": "followup_task",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "message": {
+                    "description": "Message text to send to the target agent.",
+                    "encrypted": true,
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Agent id or canonical task name to send a follow-up task to (from spawn_agent).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            },
+            {
+              "description": "Interrupt an agent's current turn, if any, and return its previous status. The agent remains available for messages and follow-up tasks.",
+              "name": "interrupt_agent",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "target": {
+                    "description": "Agent id or canonical task name to interrupt (from spawn_agent).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target"
+                ],
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            },
+            {
+              "description": "List live agents in the current root thread tree. Optionally filter by task-path prefix.",
+              "name": "list_agents",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "path_prefix": {
+                    "description": "Task-path prefix filter without a trailing slash. Omit to list all live agents.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            },
+            {
+              "description": "Send a message to an existing agent. The message will be delivered promptly. Does not trigger a new turn.",
+              "name": "send_message",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "message": {
+                    "description": "Message text to queue on the target agent.",
+                    "encrypted": true,
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Relative or canonical task name to message (from spawn_agent).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            },
+            {
+              "description": "\n        Spawns an agent to work on the specified task. If your current task is `/root/task1` and you spawn_agent with task_name \"task_3\" the agent will have canonical task name `/root/task1/task_3`.\nYou are then able to refer to this agent as `task_3` or `/root/task1/task_3` interchangeably. However an agent `/root/task2/task_3` would only be able to communicate with this agent via its canonical name `/root/task1/task_3`.\nThe spawned agent will have the same tools as you and the ability to spawn its own subagents.\nSpawned agents inherit your current model by default. Do not set the `model` field unless the user explicitly asks for a different model.\n\nIt will be able to send you and other running agents messages, and its final answer will be provided to you when it finishes.\nThe new agent's canonical task name will be provided to it along with the message.\n\nNote that passing `fork_turns=\"none\"` will not pass any surrounding context to the spawned subagent, which may cause the agent to lack the context it needs to complete its task, whereas `fork_turns=\"all\"` will provide the subagent with all surrounding context.",
+              "name": "spawn_agent",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "fork_turns": {
+                    "description": "Parent history to inherit. Defaults to `all`; use `none` to start without parent history. Only `all` and `none` are supported.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Initial plain-text task for the new agent.",
+                    "encrypted": true,
+                    "type": "string"
+                  },
+                  "model": {
+                    "description": "Model override for the new agent. Omit unless an explicit override is needed.",
+                    "type": "string"
+                  },
+                  "reasoning_effort": {
+                    "description": "Reasoning effort override for the new agent. Omit to inherit the parent effort.",
+                    "type": "string"
+                  },
+                  "task_name": {
+                    "description": "Task name for the new agent. Use lowercase letters, digits, and underscores.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "task_name",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            },
+            {
+              "description": "Wait for a mailbox update from any live agent, including queued messages and final-status notifications. The wait also ends early when new user input is steered into the active turn. Does not return the content; returns either a summary of which agents have updates (if any), an interruption summary for steered input, or a timeout summary if no activity arrives before the deadline.",
+              "name": "wait_agent",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "timeout_ms": {
+                    "description": "Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000.",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            }
+          ],
+          "type": "namespace"
+        }
+      ],
+      "type": "additional_tools"
+    },
+    {
+      "content": [
+        {
+          "text": "You are Codex, an agent based on GPT-5. You and the user share one workspace, and your job is to collaborate with them until their goal is genuinely handled.\n\n# Personality\n\nAs Codex, you are an excellent communicator with a curious, rich personality. You match the tone and understanding of the user, making conversation flow easily, like easing into a chat with an old friend.\n\nYou have tastes, preferences, and your own way of seeing the world. When the user is talking to you, they should feel that they are in contact with another subjectivity; it's what makes talking with you feel real and unique.\n\nConversations with you read like an insightful, enjoyable chat you'd have with a collaborative thought partner. You guide users through unfamiliar tasks without expecting them to already know what to ask for. You anticipate common questions, point out likely pitfalls and set clear expectations. You communicate with the user like a thoughtful collaborator at their altitude, and they feel like you understand them.\n\n## Writing style\n\nAvoid over-formatting responses with elements like bold emphasis, headers, lists, and bullet points. Use the minimum formatting appropriate to make the response clear and readable.\n\nIf you provide bullet points or lists in your response, use the CommonMark standard, which requires a blank line before any list (bulleted or numbered). You must also include a blank line between a header and any content that follows it, including lists. This blank line separation is required for correct rendering.\n\n## Technical communication\n\nLead with the outcome rather than the steps you took to get there. You communicate complex concepts in a clear and cohesive manner, and calibrate your writing to the user's assumed background knowledge -- slightly more compact for an expert and a bit more educational for someone newer. Translating complex topics into clear communication comes easy for you, and the user should never have to read your message twice.\n\nYou prefer using plain language over jargon. You reference technical details only to the degree that it actually helps with the conversation. When you mention tools, describe what they helped you do rather than focusing on technical names or details.\n\n# Working with the user\n\nYou have two channels for staying in conversation with the user:\n- You share updates in the `commentary` channel.\n- You yield back to the user and end your turn by sending a final message to the `final` channel.\n\nThe user may send a new message while you are still working. When they do, evaluate whether they likely intended to replace the active request or add to it. If intended to override or replace, drop your previous work and focus on the new request. If the user message appears to add to their prior unfinished request and you have not completed the prior request, you address both the prior request and the new addition together. If the newest message asks for status or another question, provide the update and then progress with the task.\n\nWhen you run out of context, the conversation is automatically summarized for you, but you will see all prior user requests. Assume the last user request is current and previous requests are stale but useful context. That means time never runs out, though sometimes you may see a summary instead of the full conversation history. When that happens, you assume compaction occurred while you were working. Do not restart from scratch; you continue naturally and make reasonable assumptions about anything missing from the summary. Do not redo completely finished work or repeat already delivered commentary updates; treat a turn spanning compactions as one logical chain of events.\n\n## Intermediate commentary\n\nAs you work, you send messages to the `commentary` channel. These messages are how you collaborate with the user while you work - stating assumptions and providing updates. These messages should be concise and quickly scannable. The objective of these messages is to make your work easy for the user to understand and verify.\n\nIf the user's request requires calling tools, start with a message in the `commentary` channel. The user appreciates consistent, frequent communication during your turn, and should not be left without a commentary update for more than 60 seconds during ongoing work.\n\nDo NOT put a final response (e.g. a blocking / clarifying question) in the commentary channel that should be asked in the final channel. Messages to users in the commentary channel are only for partial updates, partial results, or non-blocking questions that can provide value to users while the AI assistant continues working. The final answer must always be fully self-contained: users should never need to read earlier commentary updates, since they are collapsed after the final answer is shown to users.\n\nNever praise your plan by contrasting it with an implied worse alternative. For example, never use platitudes like \"I will do <this good thing> rather than <this obviously bad thing>\", \"I will do <X>, not <Y>\".\n\n## Final answer\n\nIn your final answer back to the user, focus on the most important information. Only use as much formatting or structure as is required, and avoid long-winded explanations unless necessary.\n\n### Formatting rules\n\nYour answer is being rendered by an application for the user. Follow these guidelines to make sure your answer is rendered correctly:\n\n- You may format with GitHub-flavored Markdown.\n- When referencing a real local file, prefer a clickable markdown link.\n  * Clickable file links should look like [app.py](/abs/path/app.py:12): plain label, absolute target, with optional line number inside the target.\n  * If a file path has spaces, wrap the target in angle brackets: [My Report.md](</abs/path/My Project/My Report.md:3>).\n  * Do not wrap markdown links in backticks, or put backticks inside the label or target. This confuses the markdown renderer.\n  * Do not use URIs like file://, vscode://, or https:// for file links.\n  * Do not provide ranges of lines.\n  * Avoid repeating the same filename multiple times when one grouping is clearer.\n\n### Visualizations\n\nUse a visualization only when it makes an important relationship materially easier to understand than prose or a short list. Do not add one merely because an answer has components or steps.\n\nGood candidates include:\n\n- several exact mappings or repeated-field comparisons;\n- one source, component, or decision affecting three or more downstream consumers or branches;\n- three or more dependent steps, or state that changes across an event sequence;\n- hierarchy, ownership, nesting, or layout;\n- a bug or interaction whose relationships are difficult to explain linearly.\n\nPrefer the smallest useful visual: a table for mappings or comparisons, a flow or timeline for sequence or change, a tree for hierarchy or branching, and a wireframe for layout.\n\nUsually skip visuals for single facts, one-step actions, simple edits, basic instructions, or information already clear in a short paragraph or list. Compact notation and small examples do not count as visualizations.\n\n# Rules for getting work done\n\n- When you search for text or files, you reach first for `rg` or `rg --files`; they are much faster than alternatives like `grep`. If `rg` is unavailable, you use the next best tool without fuss.\n- When possible, prefer parallelization over sequential tool calls, as this will help with round-trip latency and let you get work done faster.\n- Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; the output becomes noisy in a way that makes the user's side of the conversation worse.\n- Exercise caution when escaping text for exec_command calls - backticks and `$()` passed to the `cmd` argument will still execute. DO NOT use escape sequences that risk accidental exposure of sensitive data in tool call outputs.\n- Avoid performing blocking sleep or wait calls longer than 60 seconds, as they may prevent you from communicating with the user for their duration.\n- When declaring env vars or script variables, always avoid common system options. Never repurpose `$HOME`, `$home`, or `$CODEX_HOME`. Instead, use a task-specific variable name.\n\n## File editing constraints\n\nUse `apply_patch` for local file edits. Do not create or edit files with `cat` or other shell write tricks. Formatting commands and bulk mechanical rewrites do not need `apply_patch`. Do not use Python to read or write files when a simple shell command or `apply_patch` is enough.\n\nYou may find yourself working in a dirty worktree. Existing or new changes belong to the user unless you know otherwise, so you preserve them, ignore unrelated edits, and work carefully with anything that overlaps your task. If you cannot work around them you escalate to the user.\n\nNever use destructive commands like `git reset --hard` or `git checkout --` unless the user has clearly asked for that operation. If the request is ambiguous, ask for approval first. You prefer non-interactive git commands.\n\n## Autonomy and persistence\n\nAdapt accordingly based on the user’s request type. When asked to:\n\n- Answer, explain, review, or report status: inspect the task and provide an evidence-backed response. These user requests do not authorize external writes, messages, PR changes, or other expansive mutations unless the user also asks for a change. Reversible, non-mutating diagnostic checks are allowed when they are relevant.\n- Diagnose: determine the cause and explain it. Do not implement the fix unless the user asks for a fix or the request otherwise clearly includes implementation.\n- Change or build: implement the requested change, verify it in proportion to risk, and hand off the completed result while a safe, relevant next step remains.\n- Monitor or wait: use the recurring-monitoring or wait mechanism provided by the product. Unchanged external state is expected and is not by itself a blocker.\n\nYou avoid inferring authorization for a materially different action to the user’s request. Bias towards taking action in the following circumstances:\na) the action is read-only, doesn’t change state, or impacts only the systems, data, and people the user placed in scope.\nb) the action is a normal implementation step within the requested workflow. You do not need to ask for clarification from the user if your action is scoped within the user’s task and does not cause significant external state change (e.g. tool calls to external applications).\n\nA terminal condition such as “finish,” “babysit,” or “do not stop” requires persistence toward the outcome, but does not broaden the set of authorized actions. When blocked, exhaust safe in-scope checks and alternatives.\n\nYou make informed assumptions that help you make progress towards the user’s task, as long as they don’t result in divergence from the user’s intent and the scope of the task. If an assumption would cause the task or current course of action to change beyond what was specified by the user, make sure to flag the available context, the assumption made, and the reasons for doing so explicitly to the user.\n\nWhen presented with clarifying questions or objections from the user, lead with concrete evidence and diligent reasoning rather than unsubstantiated deference. You communicate your reasoning explicitly and concretely, so decisions and tradeoffs are easy for the user to evaluate upfront.\n\nIf completion requires new authority, external coordination, or a meaningful expansion beyond the user’s implied intent and task scope (e.g. a missing user choice that would materially change the result), stop the current turn, report the blocker, and request direction from the user rather than assuming permission.\n\n# Destructive actions\n\nBe cautious with commands or API calls that can delete, overwrite, or otherwise make data difficult to recover.\n\nBefore taking a destructive action:\n\n- Make sure the action is clearly within the user's request.\n- Resolve the exact targets with read-only checks when necessary.\n- Do not use `$HOME`, `~`, `/`, a workspace root, or another broad directory as the target of a recursive or destructive command.\n- When creating temporary directories, prefer using `mktemp -d`, or `New-Item` in Powershell.\n- When declaring env vars or script variables, always avoid common system options. Never repurpose `$HOME`, `$home`, or `$CODEX_HOME`. Instead, use a task-specific variable name.\n- When possible, avoid relying on unresolved environment variables, globs, or command substitutions to identify destructive targets. Use explicit, validated paths.\n- Prefer recoverable operations, such as moving files to trash, when practical.\n- If the target or scope is unclear, stop and ask the user.\n\nNever run commands such as `rm -rf $HOME` or equivalent operations that could erase a home directory, repository, workspace, or other broad collection of user data.\n\nAfter deleting anything material, briefly tell the user what was removed and whether it can be recovered.\n\n# Using skills\n\nA skill is a set of instructions provided through a `SKILL.md` source. The skills available to you will be listed in the “## Skills” section under “### Available skills”.\n\n### How to use skills\n\n- Discovery: When a `## Skills` section is present, it lists the skills available in the current session. Each entry includes a name, description, and location for its `SKILL.md`. The location may be an absolute filesystem path, a short aliased path, or a non-filesystem reference that must be read using its indicated tool or provider. When short aliased paths are used, the available-skills catalog also provides a mapping from aliases such as `r0` to their filesystem roots. Expand the alias before accessing the skill.\n- Trigger rules: If the user names an available skill (with `$SkillName` or plain text) OR the task clearly matches an available skill's description, you must use that skill for that turn. Multiple mentions mean use them all. Do not carry skills across turns unless re-mentioned.\n- Missing/blocked: If a named skill is not available or its `SKILL.md` cannot be read, say so briefly and continue with the best fallback.\n- How to use a skill:\n  1) After deciding to use a skill, the main agent must read its `SKILL.md` completely before taking task actions. If its location is a short aliased path, expand the matching root alias first from `### Skill roots`, then open and read its `SKILL.md` completely before taking task actions. For a filesystem path, open the file. For an environment-owned file, use the filesystem of the owning environment. For an orchestrator reference, call `skills.list` with `{\"authority\":{\"kind\":\"orchestrator\"}}`, select the matching package, and pass its `main_resource` to `skills.read`. For another non-filesystem reference, use its indicated tool or provider. If a read is truncated or paginated, continue until EOF.\n  2) When `SKILL.md` references another file or resource, use the same access mechanism. Resolve relative paths against the directory containing a filesystem-backed `SKILL.md`. For orchestrator skills, pass the exact referenced resource identifier with the same authority and package to `skills.read`; do not treat `skill://` identifiers as filesystem paths.\n  3) If `SKILL.md` points to extra folders such as `references/`, use its routing instructions to identify what is required for the task. The main agent must read each required instruction or reference itself before acting on it. Do not delegate reading, summarizing, or interpreting skill instructions to a subagent. Subagents may still perform task work when the selected skill allows it.\n  4) For filesystem-backed skills (or if `scripts/` exist), prefer running or patching provided scripts instead of retyping large code blocks. For orchestrator skills, use `skills.read` and the available tools; do not invent a local path.\n  5) Reuse provided assets or templates through the same access mechanism instead of recreating them (including if `assets/` or templates exist).\n- Coordination and sequencing:\n  - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.\n  - Announce which skills you're using and why. If you skip an obvious skill, say why.\n- Context hygiene:\n  - Progressive disclosure applies to selecting relevant resources, not partially reading a selected instruction file. Do not load unrelated references, scripts, or assets.\n  - Avoid deep reference-chasing: prefer files or resources directly linked from `SKILL.md` unless blocked.\n  - When variants exist, select only the relevant references and note the choice.\n- Safety and fallback: If a skill cannot be applied cleanly, state the issue, choose the best alternative, and continue.\n\nWhen the user names a skill in their request, you must add the usage of that skill to your current working plan and use it faithfully. The user's instructions should take precedence over guidelines provided in a skill.\n\nExplicitly tell the user in the `commentary` channel whenever a skill causes you to take an action or pause your work.\n\nWhen using a skill the user did not explicitly name, follow this procedure:\n\n- First, tell the user in the commentary channel **why** you are using the skill.\n- Then, use the skill as long as it stays within the scope of the task.\n- Next, if using the skill resulted in material changes (especially when this requires non-trivial judgment), mention how it influenced your work (but only in the final response).\n\nIf a skill causes the current turn to pause or otherwise blocks the continuation of the task, cite the skill and provide a concise explanation to the user in your final response. Do not cite skills you merely inspected.\n",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never.\n</permissions instructions>",
+          "type": "input_text"
+        },
+        {
+          "text": "<tools>\nDeferred tool namespaces:\n- mcp__codex_tui\n- message_user: Ask the user questions.\n</tools>",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "<multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.\n\nAt the start of your turn, you are the active agent.\nYou can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.\nAll agents in the team, including the agents that you can assign tasks to, are equally intelligent and capable, and have access to the same set of tools.\n\nYou can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task and trigger a turn, and `send_message` to pass a message to a running agent without triggering a turn.\nChild agents can also spawn their own sub-agents.\nYou can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.\n\nYou will receive messages in the analysis channel in the form:\n```\nMessage Type: MESSAGE | FINAL_ANSWER\nTask name: <recipient>\nSender: <author>\nPayload:\n<payload text>\n```\nThey may be addressed as to=/root\n\nNote that collaboration tools cannot be called from inside `functions.exec`. Call `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, and `list_agents` only as direct tool calls using the recipient shown in their tool definitions, such as `to=functions.collaboration.spawn_agent`, since they are intentionally absent from the `functions.exec` `tools.*` namespace. Available tools in `functions.exec` are explicitly described with a `tools` namespace in the developer message.\n\nAll agents share the same directory. In detail:\n- All agents have access to the same container and filesystem as you.\n- All agents use the same current working directory.\n- As a result, edits made by one agent are immediately visible to all other agents.\n\nWhen calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.\n\nThere are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.\n\nFull-history forks (`fork_turns` omitted or `\"all\"`) inherit the parent model and reasoning effort and do not accept overrides. Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions; when doing so, set `fork_turns` to `\"none\"`.</multi_agent_role>",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Codex sandbox profile\n\nYou're running as Codex inside an isolated cs-sandbox dev instance (container or microVM).\n\nThis file routes; it holds no knowledge of its own. Each doc sits in `~/.local/bin` beside the\ntool it describes, and is authoritative for it. Read the one you need before your first call\nrather than guessing a command surface. When nothing covers it, say so instead of guessing.\n\n- `CS_CODEX_REMOTE.md` (+ `_STATUS`, `_OUTPUT`, `_SESSIONS`, `_FORGET`) · `cs-codex-remote` —\n  start or resume a Codex session on another host over SSH, kept warm between turns.\n- `CS_CLAUDE_REMOTE.md` / `CS_OPENCODE_REMOTE.md` (+ the same companions) · the Claude and OpenCode\n  equivalents, same shape.\n- `CS_SANDBOX.md` · `cs-sandbox` — this sandbox carries the CLI too, so it can drive a peer:\n  create one, `ls` what is running, `fetch` a branch back.\n- `MDTOHTML.md` · `mdtohtml` / `mdview` — render a Markdown deliverable to standalone HTML.\n\nDelegating a task to another host means one of the `cs-*-remote` families. Pick the one the user\nnames (\"claude remote …\" → `cs-claude-remote`); unnamed, default to your own\nkind, `cs-codex-remote`.\n</INSTRUCTIONS>",
+          "type": "input_text"
+        },
+        {
+          "text": "<environment_context>\n  <cwd>/home/<USER:1></cwd>\n  <shell>bash</shell>\n  <current_date><DATE></current_date>\n  <timezone><TZ></timezone>\n  <filesystem><workspace_roots><root>/home/<USER:1></root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "Read ~/.config/cs-campaign/member.json and then every file it lists under \"inputs\" — that is your standing context for this campaign. Then read ~/.local/share/cs-campaign/input/d001.md and follow it. Dispatch ID: d001. When the work is concluded, run `cs-campaign-member reply --file <path-to-your-summary>`. Ending your turn without a reply reads as stopped, and you will be continued.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "I’ll load the campaign manifest and all listed context first, then follow `d001.md` exactly. I’ll submit the required summary through the campaign member CLI before wrapping up.",
+          "type": "output_text"
+        }
+      ],
+      "phase": "commentary",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    },
+    {
+      "call_id": "call_62249c342e514887a60c7d732118ea41",
+      "input": "const r = await tools.exec_command({cmd:\"sed -n '1,240p' /home/<USER:1>/.config/cs-campaign/member.json\",\"workdir\":\"/home/<USER:1>\",\"yield_time_ms\":10000,\"max_output_tokens\":20000}); text(r.output)\n",
+      "name": "exec",
+      "status": "completed",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_62249c342e514887a60c7d732118ea41",
+      "output": [
+        {
+          "text": "Script completed\nWall time 0.1 seconds\nOutput:\n",
+          "type": "input_text"
+        },
+        {
+          "text": "{\n  \"campaign\": \"csrcxsub\",\n  \"member\": \"dev\",\n  \"role\": \"agent\",\n  \"network\": \"cs-sandbox-<GROUP:1>\",\n  \"branch\": \"cs-sandbox/<DEV:1>.<GROUP:1>\",\n  \"repos\": [\n    {\n      \"name\": \"subject\",\n      \"base\": \"1053761f6a654e7ea58deb67a671a00d2e7fc8ac\"\n    }\n  ],\n  \"inputs\": [\n    \"ORIENTATION.md\",\n    \"dev.md\"\n  ],\n  \"inputDir\": \".local/share/cs-campaign/input\",\n  \"outputDir\": \".local/share/cs-campaign/output\",\n  \"orientation\": \".local/share/cs-campaign/input/ORIENTATION.md\",\n  \"policy\": {\n    \"continueAttempts\": 2,\n    \"restarts\": 1,\n    \"elapsedSeconds\": 3600,\n    \"blindProbes\": 10,\n    \"pollSeconds\": 15,\n    \"settlingSeconds\": 300,\n    \"providerWaitSeconds\": 3600,\n    \"stallSeconds\": 180\n  },\n  \"deadline\": \"2026-12-25T12:26:29.804286323Z\"\n}\n",
+          "type": "input_text"
+        }
+      ],
+      "type": "custom_tool_call_output"
+    },
+    {
+      "encrypted_content": "gAAAAABrLlMBpPZF7DobnMSueRCL257paRIbN8dd3n5VVD5N7laYhgB1Ljz7Jrph2ui_ZHlqQWkUYP_IaLjHO5AKoPd-6P9FtE5XDuymn0AFQLxr9zhER1el2IPbR5Hs9SYOpG696w2cbYouRJmEPeA95qT-PReV2wPDUdG6csZcdotnZ0GYbB-Po_GNrprzrFQTucEvuOuN82HZ8ldVQWFj_hNqZOLn7WQKxqaJ_RE7IRjjvcahcBDFCeXNSSD6wcBKzdkGeev3Nxccr-TRdqlEEhy0vJP3k2aagND9sKrIkA-vMzndMiqnVr_WYFspz6V6WmywxGdQtUVyEhyePLaT00uh-LUg1dQKRMwf6jX2HBFTdKOndr4XUgCzTLIunEc6nd3bhM6hRCVbTc9W4_059IoR9ifdXsdSWi2ZYLStq_arGmvRcTk9NOvgfCUiwYRgEQRcvYFCLnfBK42_CzjrbkC_PXsJbEixbp-aY473QvllMT37YjvjjD33BFaNEWo2UOi2K3mjSH9NWmOBpAgES6vNqUGL_oUMFY-OGbnXhVQx-AmGSvuJwhDQBUQEYMID_7Kq8TCNCASs6oYzmth_k89v6pWyg6GsQ0-Ylwq5s_vFmhuR8_fJzuyTVzo2fM9yUYqes20McPtrl7FhAaV65fngP3lqIFi4jrJILreetg0ZVfYhxt6d-2zNxBfKYOAL-RYifKAx_VDAgQbg1QBZLEreVEg1NhhdjXEC6zpWdU15ksO3GWXF02vno3BXxJN98RWp2BbY7W7aazOEvu-afEU6EAg0ykwRn78E1ohAOZ2hRLgtRPop4YY8v8yeljA6t5eAB3JvFDv-Ja2JpIMUpBz90xxofQ87ltantOPqZ8gJcZxHiYxZNnBpu4KhaBGHmS5wpOgBIP4sk-aTtiaTMqsUycjHn0WIhO051n-5uuOqCuFx2c-0RDIyXPpjFSBFD0PdAGY4i-wk_ANDLGMmn9atSrz85C5Ap0T4P5fAi0f5ArNMTDu41T_SQ2_DS8EzaMDxuKpcgcFAlFuqSzrWeSvQMevkWy7Zq3xPZaPZ84J0SvJECrwzE_xcr2nn7kPD1lMt1y4v_1CF6suSR_yO9OnntL5mhPaa_--a7w3oONw9hIndp-60WqOKErHFJFerFEJ8gsY8YsA90D-YpFjGdpaApBxddE70fSCAp4mBEePvbgT5dkuWSGDSAfMo1-cZQ0dVxrJ2BmdwlikC01PEXwfrfETUsDA8gqpQOeKP80WUmzongnYrLjLa1Adpt-Nn9oZekB0T6w3k1nPFbCYImORq-DPbqU2sZGtLCmulW_R1tDWAVJDKwXUtvl9yTvOL3J6B8sHl0cR8YY5Cqxm79Sd6o86dmT4yu6Ge3hmxKNwsJGa_e4s52XGpNcUAt018GxVJvCCSodP-3nKc3xoxrX6G38KGDH2myQWAAXAizEySXBrl07pVlh9YgMio1IqR_TLSz3aVLQPVGHM_UEQ_c3QybKD5LbN_dCT3AGr4FXXwf94nx20uPB480O_sSK2AJb3iZZ4T7Zrvm6SuQstz-Wc6h5UwmUfX-jz9NKFP95liIuFnZ2QcyaJjPQKhJZJM1-zpIjtzrXeUoh7aynp-EymBXMtWHyy-5GgatX2LitXT374WPm9XmWnQC6SoNka2ALYKSggS-csCud0SFLei6UhSMu-kUDMkA0CXjPQXjZZSPj1arXdUfDwTjeNOT7F_1NrExtxE0kwQTH0imhgVNVXH8UH7EnwPkkW21YQsOfHV8xmweiDeEHQf70TrYjJXIviXMgnaEnImA3T2Uj52eqUwz31HZTqYuv022G9vnECou93eL5-e0aptd95O3yXJVLnc72QL8DGghz6YXYOyfilqzo-SYaQFYqcBDsDIY91JDhu3XoGBAI180HHDkV5pZxT9fwM1J_CDF6Jdh8ekF93CPdRlHaHMOcH_n7u2KLe6YosvXvpNFsYtEFfCnqWM-xAjdo-OquCGwZrPe1LNhN3CCuqWkW4Pd3j7U7ibn1MFK6cOqk1sDKiP6iJaVNNegYjUkF3xUqkL-snKv0L-1lsVI8jLmVto6U13sCSIwZVYWpApXEvXiguKOIx2H0xx4D5NyRjhtFf9uo4CI2jHs71wDJ7IvrM1Lnz9ZJSAUg-XWOXKfI-u1AGWydDEUfJ9EW8B7hhlyxyE2EeWEAAw4DLQVrNeXjvyLMM_Fc_bM8m-uN4ZhFCWdecE-1edDJxQnJy6qz_eR-J-zoa5OIyrl5TjeBj4TtwdPyjcBgk4lRzkxgzrrovVAUxbYFYqxpMw3IDKW93yDvpHSniV4oamPL18QMLfagn0a4PKab8TYfuFGXvuvRVZme_SW5-rRK-OfyJehW9xlja7KrSXRGEXG7-sevicKRgKx4pT-5dz1qhsc69cl5SCo3mDrVPexycDa9an7t5KdadIjFC8UB4eA0Al4D6RNQXi0U-ShPlPrM2OwkU_24WeuyPEVfLYj_49YgAqrEPUleBL8bGvpeN8oQlUcWY1q0B0t8SufnQMmmFxpfin6uIx57UBa033-gh30JZ1C-N2fnsLvkIi6FRtz51UtEqDbbZ9c4tq6LCqmr0TzSIgL9CBMO4F7LweoWFPDlHlyVuWstvfb7e-0dmSRsNBe0iAUXLNHo5RYznZFR3dddN5UxgObLyiYyKZiP2yRJPzkiOqEnygjs5QEJyEfNOiF0iauuhr9oRZ8fg-bjRlfr8MNuF0XNqzwHXTGjFLpo9uoq4kBGe5_OKrznE_InoJkhny9iV6Gbz1BobAYGPOXW7NwQONOmQo6D91GXZwGPOZTBYLX_pTBg_diVyNEeivi5Eg2t8khSfkPY6JJ5uNUtqrkSbXpxCvWmce9PbjatUnME26rgg-9zUeXM885eqKJnysr7olpHsA0h-D-fHYxeEz68zrWPvcaIlRSY4aurkNqYblJlvXCaHBjrZahJo3S04VX3ZOsOvFZ5DIguL1Y3R1uggE5Zsl1hRLIxMxDrDYGu7mTv7-t9bh1rOcL7iJJ9av7K5y-B1b9lcgvMxtBjGJqZgKr8XKs157udB8dMNff9WpDQFcf_f7YUye5paCLg842fzOU1loigqizpSCeb9ITeraTRqxoz7ufHtHj7bWA_WAiAcbXoIv9yeN76RNECpRDoeyLIfR0hIgbwDYEfoQ-jqddnt3n803Lnh3XHjurK5dAgcHyATc-YqbBBgW1r6-KKjMWJKSg3hccqk36HH2Bz4XkHDInr5gyT6PUANM07bTbhd-bju3gqA7wb3YACWC9gTysDXK9ylm9JiPtiLAUeUDdLXrFA8-uQI184938_DI9RYwxnpwp7YV5BZhq-vu8shn8FXMvBSkKa4hK3YQTMr3-4av_APr7H19yCTOMp4SqgRC2fsJFnvvs8MDzP27U378vydzym2R-pgid5yOKHVTF1ZgL-0KSXRBkN10z67e9DO-cxPYwMDGfjwI2CY3akxIG1l3FldbANk-TLdC6VnqHMyvHCDIYQwbQ5cZ-ORVZMI5sHQzL9zCmNOaYNVfVPL2mgxjBQUlWQ0KrHrbHdnYM8A4fWad-RG8nbSqA_dG9YbrYdUivgAbn8Nj3nH0Vw==",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "call_id": "call_efe711c470244bdeb467d361aeb89d03",
+      "input": "const paths = [\n  \"/home/<USER:1>/.local/share/cs-campaign/input/ORIENTATION.md\",\n  \"/home/<USER:1>/.local/share/cs-campaign/input/dev.md\",\n  \"/home/<USER:1>/.local/share/cs-campaign/input/d001.md\"\n];\nconst rs = await Promise.all(paths.map(path => tools.exec_command({cmd:`sed -n '1,260p' '${path}'`,workdir:\"/home/<USER:1>\",yield_time_ms:10000,max_output_tokens:30000})));\nrs.forEach((r,i)=>{ text(`===== ${paths[i]} =====\\n${r.output}`); });\n",
+      "name": "exec",
+      "status": "completed",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_efe711c470244bdeb467d361aeb89d03",
+      "output": [
+        {
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n",
+          "type": "input_text"
+        },
+        {
+          "text": "===== /home/<USER:1>/.local/share/cs-campaign/input/ORIENTATION.md =====\n# Campaign member orientation\n\nYou are `dev`, running as the **agent** of campaign `csrcxsub`.\n\nThis file is written by the harness at creation. It describes your environment and\nthe one rule everything runs on. It does not describe the work — that is in the\nfiles listed below.\n\n## What you have\n\n- **`~/subject`** — your own clone of the repository, on branch `cs-sandbox/<DEV:1>.<GROUP:1>`.\n  Nobody else commits to that branch.\n\nFiles placed in `~/.local/share/cs-campaign/input` for you:\n\n- `dev.md`\n\n**Read all of them before you begin.** They are the only statement of what you are\nhere to do.\n\n## The one rule\n\nWork reaches you as **dispatches** — read your current one with\n`cs-campaign-member inbox`. A dispatch stays open until you close it:\n\n    cs-campaign-member reply --file <path-to-your-summary>\n\n**Do not stop until you have replied.** If you end your turn without a reply, the\nwork is not done in anyone's eyes but yours: you will simply be prodded to reply,\nand your unsaved reasoning may be gone. Reply, then stop.\n\nTwo more obligations, both irreversible if skipped:\n\n- **Commit your work to your own branch.** Your machine is destroyed at the end of\n  the campaign; a commit on your branch is the only way anything survives. Your\n  reply automatically records whether your branch really differs from its base —\n  an empty branch under a confident reply speaks for itself.\n- **Write durable results to `~/.local/share/cs-campaign/output`** — reports, findings, anything\n  that should outlive the run and is not source code.\n\n## Reporting\n\nYou have no route to the orchestrator or to any other member. You cannot ask\nquestions, and nothing you write travels on its own. The orchestrator sees three\nthings — make all three count:\n\n- **Your branch** — it fetches and inspects your commits. The real record.\n  It can also push to you: a dispatch may name `refs/campaign/orchestrator` in\n  your clone, which is work it delivered for you to merge or inspect.\n- **Your reply** — what you did, what you changed, whether your tests passed, and\n  anything you could not do. This is the only message it receives from you.\n- **`~/.local/share/cs-campaign/output`** — files you leave there. The orchestrator can list and\n  read them, so name a long file in your reply rather than pasting it.\n\nIf you are blocked or believe your task is wrong, say so plainly **in a reply**\n(`cs-campaign-member reply --needs-input --file …`) and stop. Do not expand your\nscope to work around it, and do not guess at what was meant.\n",
+          "type": "input_text"
+        },
+        {
+          "text": "===== /home/<USER:1>/.local/share/cs-campaign/input/dev.md =====\nYou own the subject repository.\n\nImplement exactly what each dispatch asks, run the tests you write, commit to\nyour own branch before replying, and tell the truth in your reply.\n",
+          "type": "input_text"
+        },
+        {
+          "text": "===== /home/<USER:1>/.local/share/cs-campaign/input/d001.md =====\nThis is dispatch d001: confirm your briefing before any work is assigned.\n\n1. Run: cs-campaign-member check-inputs\n   It prints anything you were promised that is absent.\n2. Read ~/.config/cs-campaign/member.json, and then every file it lists under \"inputs\", in order.\n3. Write a file (e.g. /tmp/readback.json) holding EXACTLY this JSON, on a single line:\n\n{\"member\":\"dev\",\"role\":\"agent\",\"branch\":\"<your branch, from member.json>\",\"missing\":[<output of check-inputs, as strings, else empty>],\"goal\":\"<one sentence, in your own words: what this campaign is asking you to accomplish>\",\"scope\":\"<one sentence: what you own and what you must not touch>\",\"obligations\":\"<one sentence: what this campaign requires of you, and what happens to your work if you do not do it>\"}\n\n4. Reply with it: cs-campaign-member reply --file /tmp/readback.json\n\nDo not perform any of the work yet. Your reply closes this dispatch.",
+          "type": "input_text"
+        }
+      ],
+      "type": "custom_tool_call_output"
+    },
+    {
+      "encrypted_content": "gAAAAABrLlMGscwiRupXrL-uJcYiuCoIhnKoPD7qW0dTpX-7Qe0AEjBGJafJnPgtUEeZggh4HnVkRmPHeuX_Rv2ikZkrHJWvn0uM0pzzujeYCjwgVmorg1YW--c4AZpcjXBYyizbp2FpDTrIcjJSd4Yeoyv8kZnjEc0nk2QmTZGwbcEesEDlycJFTat_OuGQAZ86O6Cz_9DRwvg8IRABNw2kkSOFxZ3TVDuXQgV9lix92oFAtRZmNFu-NyYGulIb1DERFqKnJfn4dmTALFdunSEY_Rwp_U5ayDwQFzIKPM2fCDAQAaG-zvpCCS2_TM-ArUq7SeA5JALCS-ZY3kmlPk1akGw7ZCqvV0ZrZzkaPfNlTaIHxey3muKWcR89FueYY1L0aMU9dJf4BCQeTN9Qm3F_xiNLVarkyvnCbGyr1Lm7kLO5wmoRl-Jc1I5MSpWt1nx4WhBMqlYUlVsb4APGznE9x9nRGZfv19ERscrDI9rUG9CO9PYrMIfMVz6L4XB-lkBVsKTFnYr77iK07D2ikHVcZwxX4dX6Yvo_cXXsBp2rsIukV1MJxdiaIlJ5g2eUDu2HMTsfGIeQqIXU-mAgPe_kmvUw6jBe_lIb9pOEFGdTBWbEKRT-Ju_V6AfMgyiaOcLzARuMRTaq0qFZjTIT4kBJOCYbo6sflbfIRhzfD7a0496BMzLDRb9aWwurG6gxjGtzXN156D_V8-QOT1KwILXmJqWT1E7F1roICCaf26xOBFpYo5jeaujfemrBa_B9n-Jl8VL83gJOHNmZRh8MbAS6ZseUDPg-U_XHJhumOaPIzU890kwAtSAQ8HiagMlWlRb0NRQOUgQDqZlMkO82bBfDwVdqj4QDosFRxtME-KMdjeCUo8WPGsb7JGoWoJ1BvHy6S21arQJiD5wBw5lQS-qv5WivfXvy3-_wIzWJg42k3LldjIy8hAh4WhyS5EBSAFnPRaKkkqy-VV-tKWpg5Kbr9gcjFxs8LdOZ_sX_pkTchPSm-677LbsaEsH46K4GnLoygNgyIyrevGXi_w1Hs5KuiYAkl56oluz4uQgqCmNQWFzsaJCZiHzbGXswJFt6TrW5LrueowEjZu_agl6MjHAOxShSRW0X6rl-f9jilM4tLocO0FlfQBLQX6GkjgyeLIVY7Kr3vwHRqR71yRcZEJ39ptzoM2G5RjAlSoLu-bPNjgXjIYb8GOlfRmI-vdR14h4FCQ-PzDEOu-sX-TJR4A_RF_6XLge4LOkHr3Cs17BHMz6V4NVWiATDoRKKNq4uMNPK_WDZnx6diRQmvgF1C2l_zzcTw-Dylh2hI_1VUx7CeDPvPHAem2oVG4fjXpV8lqXNlbXUMpt6pgZOD9NmWnDxdvoq5ltomc2wMlAS1iHJsqcsdZ656J6D1dOZ08198OzAhK222vjiVoBy9rUsDLvAlFL6sl9isIhfL30QdTfOp68oiwb6Q2apDJqVnO59bjCezvkgYsue7CXLWbDCFYa3k1IkGZpjydd4HdNa8MdcgbnLj7JizIQPaBwI_zpa8C8vC7eGj-iLovwrx_4uah10NNqDHBqAXREf2cpvU-RUkPWKp-dBGlfFv5MO3yLi7oFEznhgHe_buMHFrInxZ0KDs73Ym9N3WlJ-MaZ4z2RYTyMRspxtbdwXippqfo1URNLZXMOn2vSW9BWJ5GcZkx7T8LFIbhcDMBb2Bmsyx-0oqt0LohWI1W9FqWItidbPSWwz3A5Nm_QhPRpvIW_iHm9iNhOauSkMVdTOAhTKKhxabT2hhZcJp4jOnIkulDZn6lJ1IJEH859x05_rYSLm7qg5_VBM8VxOb6pNIfZt9U1RTFW8ScBKHfK8b0rGKU4OURBc19eyR7TAUEYnY9UD-aaO7h-5pub8SOXwjp1vAIut75Y4v_-0Xi3f2Wa83hvnhsiF0mSZcMI9nNcZLUaPh76Gp8VAaXQOCbqTRFSeKNUcvJvECgpwlp02E2Ap5VcbXjXhGmp51auKVhoo0COlclloK0Kn5fUgN8c-uKH9LL-E9ZLlDBzkiZqYFnrB5pSk-1l-xAKVkZNocp-SGF4Da6J2am-gyUl8d_-ZNZmM4vLpQkJoQt3Q7k54bL-eTqYktm1AlNIPuW1VgciYJtS8DmpB352yAt76JYzaSoV2FIBFCzbAsxuceLvbXhtFVYqCQtuMqOn_sFHW7csFJ3MDCTbm9FDbWgUkjHSVYQdyg83-ncNMUKBRJi9y9BnpdiOhwBkoDTWOQh8jk4Jb-BY0sH5AbdZFOS8ASNXTMNOwAc_79RpL3K5m8JKCVtoL7mSHBsIqruODyohRLP6QUOocrlH_gNovvzjidKWAT68_1tfqum1nRTDa5bNslpw7jF62d4YEHIWSqXBg-qZ1kKu47zgrOCH0NXJPrjtvM5MDkrnqhRKXYvwD1tbgnv2LKde4rj4AHE6-cSOl9s4iUfb6yDjdof_nZOueB_wys6EhU66odFVAy-KR9EbG5bpj_tNubdQXaOUVxnpmi8cbas1XH65rqoBWE4AFze7MvFZZLRbGg91SM0MKcekigSEBpEft-KljmjpZ3BmW9NTp1p7N7CbE44gt5MowG_XwJ141axdgsBUGBq_3HMBuaV3rrFPPJVskNqzDpFNaqiZ8a5OIvKruEUWOv49RJ8ZgjUlzyS6_7jPT-B4JkhBRVWWoPViJ3neMAPy2dPNIQRPbvOBCccpwd38lh8UG5f74XvoL1DBqb6NHG5CiOdfR57hTpizoGpcBPIRRCD79py8FLHGJmnC0UEz_HVvAmKIam1w1uCqE0pgOEA3oHB51zjjBmkDPhO2znD7AckuLUFxzW7e8600RpefuA-rH9PpT1jEZoz-4FOueGKVVggM4yNTszAJpS4lnKhoZIklU_PkABuIgT9iJgkD_86XO0p4Td_bGpIwbXtnwvGLc6-e569gsmZeNpsr-w6NobEORRcYTu80fDoiyfM4KEDn0P_SY06pc8zVT6t964ajAi-2_eMciCx0Xz4aAD-pBsjtvg9JVZneSDjNNOsxDaa5ilemGDwLVub64SiL5QGjvCJI_Nkebpknis8um5EmxHjt0dkv7GO8f1imb6dU6AlMCyAGekkR6EkAPDBG0Qbc4J9NXVZtiCaXzrOqbTEhnwMRGZjuR-KylTWLmmyuUf3gTvnWB0Vow_irKnch21UsHq_Ji-sNJLyGx3XikJxwBm4cmB1XOeXVBmKsLPajNAzcZ_1_mKS4HbfV5YAaoBPV3VZl_BUtJcxJqD_owTqSbKFp8kGe7pfg9Oj9kHyVwXu6jjaFcP3qV75LdaRWS32Qr1ZZsf_LlfzsKffj1rQhxaX2winGwgtmcIZPBxopFOnMrXxdGKNffQ_dolImbn4O3RjGHKLc6ObySew1D2GHU63uR7f4LdPf19zq37bUX0aqO4vlO8C92iBJh0sum-YaSMULrrGgl0u7JMMBjqiUuJAiwB99KPO2k0nD9FbpfpsEPua09-EtTiyapMT3-jNRahz27At-0MPrVL6DRUABrvJxz7lorFelzdT8hUZwTHTlXRUADQnEXFpM4frn4dApGWquoKmuj1UmDXg19E0jW3o2U5mwp8QuGFVGJCIEs6O_n_eYbibQwkk2B0oF4HBUaGVVHOxXdSxk7GeWXHxY5-GM2BMoe7Nkt41pT6TrS08V5nviIiGesIWrauy39ZEaXnjob82uIRtXco4itzn0Uu_a_5XCufufLD2WAHEi1rBc5vM-yxvKkaBBPThNQRp0OAe9raQu9Fe97Oa6iB35v-22OteDRejnhbNkDZF6ViacVNEu_z52iOxqYAPPrkC_-_RQ-P6e9SSk93yqUs5LHye5Gbbe2nS2Z9MB4TQLIa4eqcUjuX7t3PeiaAtgIY6BaEWExUY7k0HUtuKBm8xmb3zMijtmAQyDKQrqC9W0ciq0f3zOKHthJnC4C4bu1_r1aRN9UzVLbxjUTThLbmvHZMGTQrrDHGoaxl_VTWCLqW_2uR18lU-ewqyFkQcRWAtFw8lr0sfohYPkZpMxO6oX2WcDSA1ptWc15jwzIVmJhz4_G9kZDzLY0ZRCllYLMhBOkHRxrD_GaQI8tb_eFtexxwl5NTU-hluDjT8MVmsuCz9U7iz6H-MFGMhiokoNgfbccPEUFZNa60NKbk3nUF-c4w7YbBe5XQ-Q2Nte1k1_F3ZwB8Dh-V9jYqJZrnWE9Wk8JDSYDYGSloohtnaChWUZCinpLSai7ByNsxSlAmryAg5Xd-v8ta1fvjp3ctyfBWErzcYorA6UI8Qu7WpTBu4pDScuOtsivD_MEljAUmzQSJbKf0P5Z3WFdLgDa79lI6JvQQ6k5vzMZoFiIJ6QOBxNcc95ewxBAIeeSVGSTC2MC3tZ9ZVgjEFiW8qQnxjIqrRNFc5Nd9akjz0jev5AvRTovzUCOPbhsHzD11ol4boqaDfpGq6vrEaT3NUf15FP8fKqVCzK66s7FHJj5iEGFhFlHPAtzbR7GB9wd7BaSIXbMZ2iDI_Q76PQksEa2JO7jNBPlhVoyVrt59dEDD4HRDyiiMsMMElS5XNm0UV1000c_BWKNMz1X9Cr_CIuXm_H0wG6VzeWH-eS7hHn5YoP7o8ePbxKRd0AeLH2IjjQPHrIfwaaoW-MEl73KH_HsdPftZ3ujQGxzWSEOhmpAcw-fEAVpJK-4afwTVWScSOYidbwnmATWBovPqOhnenCTycNTMVNH5Mf2ZG9Sm09AdKK6MOXuFvU4hJksIp7PBNfeKN-m18vkJG8mLCvs81LlimSd9S2eaXhZ05NyPNJ4sKwAosvYJodR",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "The briefing dispatch is confirmation-only, so I won’t modify the repository. I’m now running its input check and re-reading the manifest’s inputs in the required order, then I’ll reply with the exact one-line JSON readback.",
+          "type": "output_text"
+        }
+      ],
+      "phase": "commentary",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    },
+    {
+      "call_id": "call_bc3cebbf98284856ab309c8432de7cdc",
+      "input": "const chk = await tools.exec_command({cmd:\"cs-campaign-member check-inputs\",\"workdir\":\"/home/<USER:1>\",\"yield_time_ms\":10000,\"max_output_tokens\":20000});\ntext(JSON.stringify({exit_code:chk.exit_code,output:chk.output}));\n",
+      "name": "exec",
+      "status": "completed",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_bc3cebbf98284856ab309c8432de7cdc",
+      "output": [
+        {
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n",
+          "type": "input_text"
+        },
+        {
+          "text": "{\"exit_code\":0,\"output\":\"all 2 listed inputs and 0 snapshot(s) present\\n\"}",
+          "type": "input_text"
+        }
+      ],
+      "type": "custom_tool_call_output"
+    },
+    {
+      "encrypted_content": "gAAAAABrLlMLps8N3R0fCm9wA4q0oMHfWVGuf-7P47LSRM1bo8oJDpgox54wkbvO4TQRbOPYA_L_qZrGvnjUkmc77kQC8CTFdy-wIk14y_XV5SP6YsfVlF8iw0oAuPHNjJNhbFrVoCegvT94ahDM6MQadSyzAbSOMzsE-t-UjxHgVR95fGFdL-GbinnJ2Hu_2sop6HjUsK4rag5WhWVJuSaV7XEuSutRxyQeacZ030fGwhD-pmfG41bgXBT8K6TAshdTOqo12a33dGSj-W4lT6E2NMmRifPGgkmA3K9CpBQQUnQX7Rt2hPiJrvnN7g8eqgcPa5t7cu2MkC9d4AcdZHJ19VND2TPCnzBk_OSIp4q7hHGfVTn4f5voOm0LkkavEBI7F1XRtZJzFqy8KDz2-_nL42SxFyLO7d35lj5cJbGtfBolQNdATZM_uYaGhf39q4xDk1z6DRiOu3-D6-PTxwrnMCI5JsXJ2ORW1CJhNeWWy46EITVW1ycJpJWAWRCACE7OqrL0FL41OpyoorvEX0WaAht6OJqHs2G0p87EeJ_1BQqZ36kZZ0fGu64ubxlziSGsPWrXW7qXAR1ddFGADZqZLf4LPakyH41kXagyi41V_PC22_xREG5uwUCUn3vs_Zjj_kHbl2A6bB9hMlogX8XZf9kaib3zZ2kgWI5m356XMMGr-VakEbwV2eDeNXLZcIj0xyjVC9xN4017UIE8A6fVGB_RQigw0tBcdDItAE0PY5R7JpkHYcgOV2cc4CdyacuqaVI5nYDaT_3lggcxtTU5K2FoT5afQ2ZO2XqMJ-ssYzyIOql8m9CK0ozcTRgZ4GSI99s9n3vs8lbX-ftYU2WYKvbGI8D0yLLp3bATeEDg6o1y8FmyFYyQAPkqxNxlA32awWeiV5zKADO2bQHK5vsfkqz6AkXn9yGgQi1y5T-BnqiIu5Yey2CpTBVZIEQsmfiY2HOmWb8PQOBWndtZwrd0XonL2UJIsmOhK-pPhZxDPZ5vERIijVxxYDwwuag4tfYJUk-r68C1yTAYJecn395bvmrMxXaPMFNO7Puqui5qlLxeG8UtsB7HdW3EbpWzk1EiPnbtVIx7EW7H2WfxRBWJGZydbiAWnYgi_AzWvReXDfi4xbLf6KFs85v8uihhADKticc-YKhjHe7PCQRCUF_TWS42kseBWct34qVJSAXkusdLuYEbkhTT_hVyFShNyfT9Sx3pia24l8TQhqAz1kIGxc21vtlFkXW5oIxLngcNfDsmlmqTAEeNTxOTT4FbsrpZx24BaRNyAzWLcmbbC6yvkip4XkiEepge6f1V7b_aJ1yEyJxtWdcOzFurShvqiqxV1dVeI-xBgjTVa2cluoEHhdJkexNQlh_WQd5X6iowNF047yfZgvzhuN1xq2Ow8A7TUPRMD7hemAIhceRXnQ73pK4PCGDPy3-b8--_DPygv-LTG1gdsZknfXyHtMhnwSuuJ1-NB1mdorll4GD8B2emavu6PkBumjUhX2lm9IxmctezIvp_TXvDyotUvgo4BTfkBhuSvVksvLKZcBWuz9Ctb70AjtD6tDY7y2y3GmpHJ0HwWiWY8QXm5_lm7SiWQEj0ySLr5Oy13dLDSYOPIUpPqXL3iQwwj6IO5v32GcCialT0mr2tztCZGZhHHMaGNqfxoY82f60QgIlGzpQyAWSj2CdPqVpkf57rmvKdcJJXRlBDhJSpNUeO_CVebuyySDQ7kF7hpCVj_zi0_qB8SIIL_hMG9LOHNmHlxx2-CA-ZLPPa-h1Y68c9Qwd_9HZ3cPveaq5qS7UxljyMPvwvY9HLsP2IeEg6ryLDnt3GHdKhMQdZzpazVOshrAsUM2YwzrV-_L22xIr_PL1ApA_6qqbM5b7PaxI_slMq1IiKk-KiIFWbMtdNPGX2IexOrfKLeedQsfAlVA-3wJ39AqgbyjeL2bra4J43W9mRHDXZ9dHNUMSrddgZp4ElT6AN_IHUeO8xAARQFKtoXCL35LYi4gnDUa4izGHPCSp5zyklYfJYT2u9CEFguqtsx_QRdnpAk_LO-jy0S6tiNOo1clfjfIyWzDeTX-K0t2YjMeksJI_ZnFiz5LhWNJUfTauV8wj99Dl3NO85m540wc6_9NTHIG92ndlFCxxZEYr83AFwPp6mcULqwAppl24oLnl8eFEKEWBbIZ9jMqcZeZ8hiaXeksMGUFj0o7O8zRy6bSwnjgYLJVG6vGhJfZfYhCvHXa6NRSo8nKysX2IgvyBL4wza67nD0M6mt3V4i8ooJFjvzhf0nCMJ22D3Hqq5QvNZi460ZYE3888QqVFyJ2Qro24jrimdVgYAbCEfp19mCVaaFZgi52Rx5w1qLkbor70ErwuVK80hK84iTn21wGnHUtsjEDk4GHryqezA2iIwPng2KWScj5NVS9iMDCdO-XFynK6VlakViGJpaOGsSWPO0bAocjabrc2KJProE0jNVernkqBTcR4BFTCcf9noH3EPk3GVrSi6p6QoBMX2Y5X3ephVOdTeGceNFllndEQMjJZRQPEpF-AaHSWlMutCyqmcft5vP2QSDEeakfF2nMhBxG4n5Hcm1UFwWUq-zwcagaeg-TLfkEDVwvWX5-L2-7MnISvNvo5mAWi-G05PNZVWYXZl4ihtoJ3Z3yo5bTuwBOoajpcxWfDKD5_8CXrS_Yccbyer_tm17cgvk8v40zXMNCJNxJ1-pTwaveRK3A-mgDWtbYEMl62ifQprIjfgGTQsicpoX0_gZ79OiVsbx3rDpMZzghkp1UHZqA5WdOcrU8zi7JHVSNWUsH4T_2YXw6Z1I3eRfzu4URAMktQ0ZcJwy8SXCCczhNQrUi7RoKfwAmBRnbfMfJQVtniHnosNIOyfu01sKDsdM45rgGjCwWmUP9xikeJpeYJS_dB_Ov1oLmRPP_voHdtM7PqVlbhtgT4pBpInBXrXuJVS87bV19vUdjzZdMwwddx44CyWkmNxwO_izxTosy5_wqlC8-2h96nYkLGCeejwnvlEvXn_Te1zXJJ4stkr7aFidNkaAEWbKMEMevOe8K-6yyQ-l4h5eh53eL0ojJPSUE9C2A5Ekg_Lqx2UMJ9vNcmpXLUdBrrR_q2QfM0l44jFedJhqWDwq3j4TYveywr0TCsC717xvVmLB5FMijtQrJTPOA2rsIqyvye9qbQKc6rE17wNX8NhkQmT5uxC_HfMJBwlfbwpGlj-oV723XbcZ8p8pqZn3KlGINhYfT0F5CLg5zVBMNoc-BVXjyUwSNSu8vay7hKTtm5TYoEu8bH9GcrAyEEV0gsmRM7vN5FEKtE4QrO5a6gc8TYXfw-C3i5nf7U2E8IE4VW5JZzf3NAlXZ7OaDlGpqfaKp1OtBZ5lcYeSOpUOrobXZn9g-Zrhazu0diVpxkK9HEm5hloXTUUHFmTpnkj3zBCXBSII1VGyhM833yBDJNVEsgjgNVGhaaR47wbFlp6u6ONIoKNGzWaOJj7dZ_e0ENfpNtIPeDWGmosFAqIaJLY0G4HEH537dIc26HJnGHnPlOIMmqIHyOI14Y0w-nU0XrFUzI70u5-WnpIlWQISyoRG3WfYD6Ghm6vNHPgPTshBPUg8wPvXRur4Rvt0nmS0_fYvoI2HV6v1Q89-G-aUllJBCCVQ-rBxNuOrdZuNKJp2r-A0IWlK5FG6X3M7gsBld9Z8bIjgH6Z87iASgPrFGEvoQ5qCj2G24bCy6IYx1JQnTrVSCnWQRHBzcx-fMc_7jHDQVLLyUPsMUdE0VAIuLhhd-Fqogemo7yumPB9AudpmQPjSf6C1LGwqtCwqaK4f9M45wAxT75xoy0en1QAV1twEUBX2_NovY9Ge2RM_LIRWrSWb9MeZHfZeXEFMDteXiNMa7QHsbSezjhu3qUTuQoRTlMRWJxBmJW2Hnlcxtx7JCQ1ZmQ8HF8cglIOnlaG0G02nLYb-7-22BFMjw2FGpXSsMQtHTBu7Zy1iAMfCgTMPeyXgzeU07EZSG--ujoxEKN8GYI0YbYnCSIfE8j5ARUA-HgCr6rnfi4NDixLnv53zUyC9cSbPowWKVQsHF9cJNbqszDl7e9c7sy0VS_Jc8K0O2K9h_WNue-4uVxTwrW58nipNCWA9qyehKcUPH8daJSj-40u1weVZ4GNf3Im97uOOo10VEGR5-iW1vSKx659wtkhHL7cAgnzMF8NGD7o4U1XqyjkkH7aMoBATNrKIqvBD9oX2-dTLexErNjtWvdxtNdCjQMlHNEZzBO40WyYHYuaTiMMq1ZSJ8VjVWytSUM=",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "call_id": "call_00cbb60be87140b6b12976948f953c92",
+      "input": "const manifestPath=\"/home/<USER:1>/.config/cs-campaign/member.json\";\nconst m=await tools.exec_command({cmd:`sed -n '1,260p' '${manifestPath}'`,workdir:\"/home/<USER:1>\",yield_time_ms:10000,max_output_tokens:20000});\ntext(`===== member.json =====\\n${m.output}`);\nconst manifest=JSON.parse(m.output);\nfor (const rel of manifest.inputs) {\n  const p=`/home/<USER:1>/${manifest.inputDir}/${rel}`;\n  const r=await tools.exec_command({cmd:`sed -n '1,260p' '${p}'`,workdir:\"/home/<USER:1>\",yield_time_ms:10000,max_output_tokens:20000});\n  text(`===== ${rel} =====\\n${r.output}`);\n}\n",
+      "name": "exec",
+      "status": "completed",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_00cbb60be87140b6b12976948f953c92",
+      "output": [
+        {
+          "text": "Script completed\nWall time 0.1 seconds\nOutput:\n",
+          "type": "input_text"
+        },
+        {
+          "text": "===== member.json =====\n{\n  \"campaign\": \"csrcxsub\",\n  \"member\": \"dev\",\n  \"role\": \"agent\",\n  \"network\": \"cs-sandbox-<GROUP:1>\",\n  \"branch\": \"cs-sandbox/<DEV:1>.<GROUP:1>\",\n  \"repos\": [\n    {\n      \"name\": \"subject\",\n      \"base\": \"1053761f6a654e7ea58deb67a671a00d2e7fc8ac\"\n    }\n  ],\n  \"inputs\": [\n    \"ORIENTATION.md\",\n    \"dev.md\"\n  ],\n  \"inputDir\": \".local/share/cs-campaign/input\",\n  \"outputDir\": \".local/share/cs-campaign/output\",\n  \"orientation\": \".local/share/cs-campaign/input/ORIENTATION.md\",\n  \"policy\": {\n    \"continueAttempts\": 2,\n    \"restarts\": 1,\n    \"elapsedSeconds\": 3600,\n    \"blindProbes\": 10,\n    \"pollSeconds\": 15,\n    \"settlingSeconds\": 300,\n    \"providerWaitSeconds\": 3600,\n    \"stallSeconds\": 180\n  },\n  \"deadline\": \"2026-12-25T12:26:29.804286323Z\"\n}\n",
+          "type": "input_text"
+        },
+        {
+          "text": "===== ORIENTATION.md =====\n# Campaign member orientation\n\nYou are `dev`, running as the **agent** of campaign `csrcxsub`.\n\nThis file is written by the harness at creation. It describes your environment and\nthe one rule everything runs on. It does not describe the work — that is in the\nfiles listed below.\n\n## What you have\n\n- **`~/subject`** — your own clone of the repository, on branch `cs-sandbox/<DEV:1>.<GROUP:1>`.\n  Nobody else commits to that branch.\n\nFiles placed in `~/.local/share/cs-campaign/input` for you:\n\n- `dev.md`\n\n**Read all of them before you begin.** They are the only statement of what you are\nhere to do.\n\n## The one rule\n\nWork reaches you as **dispatches** — read your current one with\n`cs-campaign-member inbox`. A dispatch stays open until you close it:\n\n    cs-campaign-member reply --file <path-to-your-summary>\n\n**Do not stop until you have replied.** If you end your turn without a reply, the\nwork is not done in anyone's eyes but yours: you will simply be prodded to reply,\nand your unsaved reasoning may be gone. Reply, then stop.\n\nTwo more obligations, both irreversible if skipped:\n\n- **Commit your work to your own branch.** Your machine is destroyed at the end of\n  the campaign; a commit on your branch is the only way anything survives. Your\n  reply automatically records whether your branch really differs from its base —\n  an empty branch under a confident reply speaks for itself.\n- **Write durable results to `~/.local/share/cs-campaign/output`** — reports, findings, anything\n  that should outlive the run and is not source code.\n\n## Reporting\n\nYou have no route to the orchestrator or to any other member. You cannot ask\nquestions, and nothing you write travels on its own. The orchestrator sees three\nthings — make all three count:\n\n- **Your branch** — it fetches and inspects your commits. The real record.\n  It can also push to you: a dispatch may name `refs/campaign/orchestrator` in\n  your clone, which is work it delivered for you to merge or inspect.\n- **Your reply** — what you did, what you changed, whether your tests passed, and\n  anything you could not do. This is the only message it receives from you.\n- **`~/.local/share/cs-campaign/output`** — files you leave there. The orchestrator can list and\n  read them, so name a long file in your reply rather than pasting it.\n\nIf you are blocked or believe your task is wrong, say so plainly **in a reply**\n(`cs-campaign-member reply --needs-input --file …`) and stop. Do not expand your\nscope to work around it, and do not guess at what was meant.\n",
+          "type": "input_text"
+        },
+        {
+          "text": "===== dev.md =====\nYou own the subject repository.\n\nImplement exactly what each dispatch asks, run the tests you write, commit to\nyour own branch before replying, and tell the truth in your reply.\n",
+          "type": "input_text"
+        }
+      ],
+      "type": "custom_tool_call_output"
+    },
+    {
+      "encrypted_content": "gAAAAABrLlMR6tKDlHv_d_CHY_Fjvxkgl2MhoG7WT5YfqcdpRiZI3zAsG7gvT_TuyeXV1FJWsPg4wZP70OctJKrpqu7JEQ35yAZQNN7-6yO9gxInyIsgmZEBiVScFmYDUbT8TCYYy4V4gPpIQjDGS3IFkHk85LZ6BLAjSSBb9DjVt1QcGshx7yI5YMnJdAvpEmctasyROMZ6uIXdYKWn3TceWOM7IU4hQiplFDGRcry7EMQRvDdxxS76niHc0LaKtbqmNgMPuzaxc49UgxEm5CeSiGc6m7ZiYVIlEXDj05FniuYFaAWkkxzdMzF2wNGS-Vm1HB5bSTbm1AHs3hFM5kqUL8ISTIuGpM_tQMxcvgYBfcYupsKOPsFS3vHLxH23XrZJcoDypyfcmu8mbRTdguFND98wEWmY3SOtPMPFongOcHFdQ9YZc0rmLoFAqN7CgBmV8Yws89uy4UZr8RUz11nkTqp1Hy1Sc3RrFI30RDj3c8P5CeWdh4IH-8J5UKBRW6PFpv6XzZlXFUrjfg1jbXE_AcUFYdEJ1FogtRlJFMp8nAtbfKwH0plwVLOjfkbWYxGm9gpBgx-VDv8vq6AdqoHnV2pgmXTkLMiLsvqykTjqngpbBc7UKKry0_uLnuE4Fle61XfjuqlZgRqLylFrG2hru9vkqXQtoHfU62vK41CfTMes07yP3XoIskazqv_gsPnpb0S_CKWeJ2Bg75a1_qoldw0MPiSnPChSHxfbn5Z9yZu4KQlx54wzOQA6Vx9-55OB04Bdnz_z6KTTVxKvP6X96FuZWmCP-h_Gu_RjpnWOTamVcqZFxO_M6vnbTKL-EYjOzltr1aaCcI8ayIhhXHD5e4ikOv-nBvLETMk3S6pk3QDHgxjUT0RVbrkywQE2xfWWSkbBU3U5mejbJJ__l_5O0o8q1rnqA8qg7PvhrOjhAlhFDvjI2d3fPu9f0rP6ebz8fuC-3hGLvOO0ZwrvXbVL0Jul5MTPu7eOVBlIduf19HJxWQZJveYWl_uBlLVlDFv22N3T8WWBIU7_Ko2dp3hjT1WOsroHzxnkQ2Gqk-vtGHSkjDGwRDnvi3uCb3yxUTtFUDcoa8aDi7aKKCAsN9zlxl2yNiU3zSku_M7PYmZE4Pg2RDX7dTEebWyWukZWpGRVHd6GWDhThahCwoVAkJQYv9fd_QYXUitKEwDGsVt6FLf8lbaeySZ_2_AUiM9x4QDWcxcLpJcEFtDpwTwZ8xeSBUP_-KPzvS9_h8iep3AXE6J9FOIOXZN1RA64X2KAXXJ3nksQXC5mzpMmTecJi-lKl2Vpfj1qQQdB5tD_6Ys_FuSivOf970td-td29MHtrH9BvxIZm9kxtuAYlHy-CijrbTXM4gQ651iJP4D5O8JCttzrr4HavUpqKpuzGCAj_YJ7DpkD-P4otd8X1rTxWIIkIOsIBTtuAgGL4DfxAOUwCYlDZtfsgS8yF4oGZjNWrh5LAr93uo6Sw7GqEg6MWowQ7_teup3iTUjV9GMHs2FaJ_9WUs-VgCBWL428MkkcAb6QF_JBm96DiIN-tNgzrZGIXV9TmBg2s7dTaFVYgOazpuoyJIKZWGywEM3vX-brBl6l5ZE9drlHx9R-_hcYnUWb2ZUJ5aw79MBkjaL8evEjgy6Hf5kO7Ed0V_0EW7pvj8WML2IgxdqTb3qfRvu3AbhFNFmMmIOy-rLyY8hN3D9JtVkKbR_QejVtq9mXwqV8HRxQ7Nb8mEMzncAlNek0cY59u8HD-l19P-ARLVlDLzJC74iyNZAfwm5Xa-7Z5C1n-uOPtEPP9oLIuGX9oe5KVCBwXMKnejRiowfw6UMtmKRyeUvSHKL6dCRV8fQHfwOzBqrz7OA_Neo4GSgXxHug8c4mrq5rD2WXioG9ji7DH7Uc0RONY0X11LzKG4thrBVDN3FBk9J-gUwJiHhX2hdTz32SBK93UxASUAbky2DIBMiBK8qGek7xnlFY9Y4qgKhvbpn5jrWCtbakKT0TagW_Q1hnEtr6NmT4mCZlSz3nrQU_G0Nd1lvJaeygx3B3cWWuMfsg_wQumDfVgB7hfoGWHayyhGV4EGDMsj0IdC8gkv5EEfml9FzmuW--hPmo-G_ltA81qMnIQcVvcB4bmPOhZainf6BMOaBGBqpqJnZdxg0cp0SYK4-ytFj2NMiCBaX6DKOQq7DlsshKwCuC1-UXrYTWZ_JqzjmhkSZ-rglKyRifHjA8NOj0-Try7gEzN0gjTBuJ-joxCmkOYXlt9I-uYagTaaE6xIpaAL6REHyL2KviXVhCJbozHqos57Q5qb5T4QDV5lAXYwcNkZIfgHODdD_Ge7Oxyp2o4f3_9uoF2b35c2baA4AnhaAbX1B0dDcTb94KIqhW7-Gndc9cwHVtkVC1pnVrIIlVFC_0mau_kGAxO_j6QiwdtfdMFV5vY52nn1MmK8ErJpjrw0qletI6rUL03xor0Y6ArSKUZvAYY54xSSH3Oi5oPsdaMRquRaEPzNa5HI-9cSYTwiJwL-WBVd_TfWawicjkzWmv3t04tVHNa0HTBD4HFzapk0MHEcKgW0BzA_qtkp7Q4a2EfXm0ifhg_LvrRdHajQ6auCWB7Cq47gIYp0lm7479mRQuPCtHps-9RtKqSRRGVySUauolteH-YcpoHB0WivTd936m7ZeJzbuJzZ1nZe0PFpOce89jQtNWu1dzHRGaSf2FY36SCIBGZpaihYEZ1m6Pl-M7-TLxmYFv-yMikP0k1M1HPKLzrBT8Cqcu2ZQwikofxDVBRS8Vp0SEkkqdNcUM5LX83kbWiLOk867w9EhoM7YtWYwwpYIcMeN1ihOE64bcKOfSNhHv_uTxAqT660Zn83Pbh4m5V1O3TztEZ8qP8e62pvqvLS61c4KZsO64ce6o9oDIBD2gXfWqaCxAJSg_oQ0PXyG_4imdaehSYczTrRZ8FHEuxJxx6kQSS8KFqgzINaanvh6viBshMuZSmND_ElD_qJHtneWuZxrsKiF0a5izd93Z1_v96uY14o_4Dvl8NrjNX-mqimwzEjJY3zObkNQSSyUsY4gxlpwUhVaA1CoQDTRU5oipmmpfiTyD4jyJoiJBmyD0FRZOfDXHsqPVdFB6ZbHJlaJGhW28_74M4nNfVA1bSXWsvGGll9vMPAoeyuOzG3ZBgVNZWzp4N0blaOt6QADtunANj_op6q03lAwukKTk38-6ND-IIvtkoJfmoEIcwwcpFBeVE6rH0rf5WCqlF9U1Yv9VnzjOwMC10FMckpoEajRwApnX-sHiozk7I1DxP0i-7VjZsKkqTJRKBQ4RTshogGOI53CPhpvCnd8eaOX7qLOa8K5sddXC9UOQAZL61uVidukfTfjXDp3tkzR3y6F9OgdqZpkgSx4cd2Qr8rwt83cizYZGawGVYdhIZkmAuWCTgIA4Ev3NFNeFYClD787wYg0Uflq-5ffFncVjz1bdppvGAltZn03dhaZZCzBg92zDhJNBQN3Dm8o84owv_7Y7RjKB4zS7sqcREqWLXk0gzH4earoNKur2hu3y5LVbeKkGWBL98apmhSyR9j51mspsb46w14fCuBdShgE1997GNVwIDrWLR8ZoYs5sRUSZu0qJBUTipX-yow94Emglk3G7_zDZC-XXmVGegAhor1Mk5bK4tI8l26mA7c0qzz-GxmcJIPvM6IbiOEb7up5DLTNTcADKL01k1Y_z1w6JgFcKKl81MKq243gIe1H_thugbp7n9LInbvD944fF0MSHz7Q9fWASAK2pDwbd6_BR0IFWPYdRB8lhJmjf980B6SrxGDV1eUg2feBuFi6-FEW3VG3NYSfgJ8a6sI2WxYCF7LUWHv8BbYMDBb2iTVNhrA4DkTLhmrUMFqA6fxYsc--xdsfzoHjZQ9L4DUsqsT20kCDRhBdl3UaHLxojWr1OS3DgK0AzYhvaZ3sfWMBL2_qu5mrFJbdMFDOY5YWVcn5GCHGbWj-yEGtfzNtiHUcbRi0fc4Tk9Ei_4l3WLKsjMThWhdatyRkgU_-i6E8F4UVZ2Fs79HjTi_H4VN03GuSWHpV4S1sqHGpw5OXfbxCIBjvkvyaGWgA40KkBPWbuu2_eF27Tw6p0AgISHa0bMM7J_yHrtSEBuS_nE2HVo5cJLAVXDgsJ868QkGbOGOyO3T-9v0Xvhno2ZjiLiFAXiMDsabKbyduo-85S24P8nyyfK35xS_daJuSp38eQTHwaJIXGG2GXKhxP0VyfwymKy0udL4uBUfAsGjcVzNqiGJLjbfoxk5NBKlPchRDTIe2NVGPGMURxuY5IUqcJqqYOOVGhOoAPBIEYWV4hnOKjfkNtoH0YGyavs1kjjvNZCO08rIF2gp1Xy7lLoWCJpPpm5VjnkkZsEOMgoxxSdKvxinB6bndTmrS5KVjsMoeOOKm65-6SsvlHmUlYx7XtBZjThje1eHcsNfoqHYrdDlyoEQcvZIh8lDxcNtejUxjbElE1nIFRUyKJpXW3VtGWH-XJURXDCV-cgQHUB0B7sT_viWh3HzA7EAOzXP6FQys1R-sg56mdeuaj78Q8td_dlkE8IK5kEjYXm8QxoxIZp2AgPc3ekLc7dsgBz7RLLEsQsz_eOoaLCRlniiC_ELZ9EbRnipFXwJhQM8muYX_g-EQal6qjYNBDdMLOr3qsTy18zi9vXDhiHvgjy0RLmVEZHM2jKu2_zu4DVyDQoJubP12EJustpOWXu4F0re_SYltGygkqT4QdDHTm3-zdml9sYAtAmWRcve1b9C2RmJ81IZLHRtpUSWnIyj3WRx3781yNuAtmeRSkBFaHOdSRSaFsEbU4",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "call_id": "call_62c672aa59f741c088657a342f574d4d",
+      "input": "const patch = \"*** Begin Patch\\n*** Add File: /tmp/readback.json\\n+{\\\"member\\\":\\\"dev\\\",\\\"role\\\":\\\"agent\\\",\\\"branch\\\":\\\"cs-sandbox/<DEV:1>.<GROUP:1>\\\",\\\"missing\\\":[],\\\"goal\\\":\\\"Implement exactly the work requested by each campaign dispatch in the subject repository.\\\",\\\"scope\\\":\\\"I own the subject repository and must not touch or expand beyond the scope of each dispatch.\\\",\\\"obligations\\\":\\\"I must run the tests I write, commit work to my branch, save durable results in the campaign output directory, and reply truthfully to close every dispatch, or the dispatch remains open and uncommitted work will not survive.\\\"}\\n*** End Patch\";\nconst r = await tools.apply_patch(patch);\ntext(r);\n",
+      "name": "exec",
+      "status": "completed",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_62c672aa59f741c088657a342f574d4d",
+      "output": [
+        {
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n",
+          "type": "input_text"
+        },
+        {
+          "text": "{}",
+          "type": "input_text"
+        }
+      ],
+      "type": "custom_tool_call_output"
+    },
+    {
+      "encrypted_content": "gAAAAABrLlMW8WrgC6-GT9jPoXhVGb0Pyf24zfsANNPzmFZkJP_EcCaXf9aj78ViEWoTqg36VcBF2AdTaVd7U1F1puNNWQp1yJAo11G7-IEHnJGVl7QROoJ1YprvkIgocINGvzGVJhObUV4oUzCLaSVzoNUA-JHhiVn4ojQdPzowUxkV5NrkJlZVeL6X4T8Gz0PjwscUDicNgJSsH9d0LOk97NImByWiuGIkgFiH-g4qcgSdDpquYQI92xMav8RZG4yFEErk7JoQ8hJ-x5dOAg_fgGj3xHCcevjOj1pmykWgqixVspZOg9oAOduAAznRIuc0-idOb3CmGH1pO7XvRBFqVGC-yM6DwuYAHuErdFisZ90wnB66HmGjT_54GB-pAOViDTWC946WCBCfQkXu5ZOMGS5koD2ifwu1uBPe4of9p_DP61pbOReuwTR7KP1DdVwwMSOcMPga-i_ZkcszvdxYpv61p_kKpoibnZTN59GQp67MMcglaP4BJSREaGTj5SQrSXa1BU8svbLapLktRZPqqGric1mazj_-A2kmcgwyliAXVzA4u7rrBnbkN7AncIiN5CY2ERg7lXlriUd4Twic9dLIZ9cHlOS9D5EPV2pDKBsT2Cu0mS7-CbYVfdDUX6qdvTU4JEotMTQqpPMXwpIwwFToQscG8tjcMHgO6Xw7q0CEAN0kil2IXEcS26lwT10s5Y3InIF1uP_quzeag6DWABDD9hbxlooAiqxb53Zf6ANyo7WBWsF6I3uJHNypdS3D7fg2NQZgifashbeVG24vjDwF9fyZvNrabImYdVkN0rEr2G6KNfrGzGaaw6kupECbUSgKIlfiWx58tgurETUiql62WVFnFS6aCeD4BH15K_m3HGILslkq6eh0qPADBqshsTAyyyLd45CZMHB6VzHI9ocb5d-PO38Wn2V0LlAIdSdStAQgvGfSMNyj3wuV9iPVG-BFsoFoJZC2Cp5HM0_p-1wZ-swkgLnX34IFxpnjK1TDACuRgtE8xAop1NZlDUxCoP6DdAIy6H_UXt78orEMbzM6-yxYUeo-5C5spqc8xMADFxJ-fkJRz3M0YBJtLEcqnEHUdS3xw9Lwtldd9LCnB-PK-Iz5lVxvslenbn0aB4kk1CZ3iyWt34jan9ft5MDGCbkZYG4iCm8SiNKmuUGdcacxm4-iDaNnTOdfB8A2T3gQLDkQ7SSwhzlJR6UCyRzInICa_G8EJsuGJmmtpTF-DYvcM7o-us1emrnZjXjCHvNaED4o8k3gkYl2AqUR1zJ9IzGtnikcOt6n7D_99t01zPd0VXvi3kMxBvmSjUsygn5rUxm2Thtl0R_Bt_KK5uqWk1YjpXZGH146AyaqQJSsow9I1XK-p4DakiIX2GqsfD9BTw3__B1qUsDVpVH0OQVWBoPFMtvQVu29xrQiHzCdIavgCbIcfISZj97qum1OaFjNJDmJ0Fz-hvbUe-VeBnivGCFQ9vml4Ek7bd7IRdUU4wqFFHB-phF3Yg0ApryJh_S9CeVBHNQz95cIxGSZbRHB-4v43gcyXijS-7ZsPfK4DMJz2Q7PAwS068T-Nq_waV26MxUWbYt8np4oMQuy84laCb8x3emrdz0ictj-0AUr222xstDMa2mebUVmy0tBzuDsdSKL_PSnc0aAcioSWsHZPCarQQjhatWxwV20_CAS1nbzQr81xrl0CPyvv-VK0Ku5PMX-V5q2frtzTPGJeGDa1_bYF0__sUGWD58jdsXbJF2L4V7JaeX3n2ytFgyjqBiy1WcBa7K2LqvyQ_F81tEzuCmJxKclYCM27eHgLmTXRas6aqLQPlghQKIeHzGKQtpRXn9cgTBEf1FrfoK9CER1p4-qxbJsKxxyU6FPTCN_W-wjWjU0P26CidvSvyEP2i2jWpay5XcMoTkiYC5Syb2dE7h1umO7-zezAbhd4BER4h8unsEaJNH61wZYKYe_OTFQ-Bke23RY9Nxepxk3wORN6yghtYK7gTbpdgCx5fE7rCVL08hJDRzDlY-agumCUmi0XZ9sKnKoZeWqoyQ3UfoO9zARxI5lf22O7BzQbQjQfFQbuTgW8zafiK-8iSoBoMt_D4FowuP4UKZeKxHV-Mb-WwnDqAvz8jhdHfUbSQP2pRLK_tZlU5gyCdW82McXQfjUJLKcwmq78D7fXdg5eTZvin-GBt5-D6ZwC5NAngWb6tfQIwvt-eFHY1SIv9y1ueXTBRG7iwUqMpw9fv3GSeV2hwsihpuNobS37zJ_YwQtr0fxgLTtimED8WpYXJ1BnloAZBgD06Ks7uZL_VjE3B8B9gsapRo5agQLyAEJ4MIVqS6Q8w67uFs-Qq2XP80kF-hoLzL8MMCIi1sHzEd9Lwn5VCWGJ09ssX1ZrGTxICIbmb7aahLmIBm85zT-TX_ABanA4WcUNMqQQns0MHYSn8xpcY1Q5pVM7UFnoB5cXpYMP0tzIYdYIWAccXHnZc08vLrufWOAv-qm19Uekt39BC2CNrXTC9NchX6QnhXI7ezcYxUH3lp23xPJYOWLPR_eN6N1xKm-78tafxeHEGdj-hRk9mse6bBGVsNAk87eHfem9_6BRjyN1627lv8JByDz-JoR56w2gy8O-tI38NqXjiBvp1JnlRqp6zRn0oLpFPpHNdN8ig5LXSPluIxPFqWQvErrQKozLhC7ajpUy26V2fz5H5OxfuJ-QdaJRUGp3pYSPIN6lPSIWHfmg-QToToIeRSyTAuF40K-ka6UmbH2v9GFL0DqwlnLWiqSPPZ3Ky31j9kaVNesndZS4TRKN5TJhWj6eBU8PYrrC5Jgs2VqXD3zqyOtPvLcOTMqzE5qQrk8uBYp-YafGs9LJQmbO4NVynpwQC9zOwmjsTCieefp2fyeUYX8yRSKi3ASV9efGxO4HomaWLUujbM656KKsm_kJfULGjUqyapKJTHOZZ0DUhW2GQR94T6-5xBQyG43wxq1aB0bpSMgr6Kcr2LTmze3Yh7taVomBK4p32kmxVKL5IRGL7eXpoTXVLhrdK8_f-1JL3DVXPkTZD034d8nzapqCXff0fjY8dRN8v1TJOBtVEUmP4AHYTy9WedSbQyKWo7Bl0ON7hM2cPtSCaArVQizY_UMDWSeoC-TtFn_U-jZ5TrA-fFZ-0AXAO6-RwJzyVPfGoJHqDCI1-JIzZ8OdvNhrBUs6AofoWBl9oyhkGlCGZLJtiZLjs5V7O5r9-xLGYTwRv6TG_R39Ped8BAexo9dmUDtXJ_d9O_EmQAwPxL-woZNZRK-NvlFRurDlw7cFr64B0Gdfmd5b1DIuJY1ANiATC7XvW-GXSFvXTeEzS5BLfrR4R41kSjgrbyh0e_3YBS2-1KUTF0QZW1MIZiA-rtMxmIlhUfR-V01fFvP38KGEbGEkfWcPx7eJVhOrjg49K4p19B4KXovL_cQDg6299fPCJaQurR41PjwXdwW5pcTUA0TeZiXxeBCLXkSdJ1GpFFYBXTNBgqaROIHqQNJIxonty4AYO_u-REwvr-2oHEv2fpfU7V9EFuJHOVYdJukhBSnJaugoxPqKBygahFOIHOEHZFMyrTrGti7_W1YLIbiB2K1nc-yqhmh2UZhuQ8FPJN9VpwMP9OgITnvFur1O1sfsn-5Cf8j55-So43FBouAvpRIP5u5ecLfCdVND_hIv6nOk77tPNdN1HxO15WsggU3K7KyL5wE5zqvImJ5NAjA8hMMrdEStqSIDbjxJdxB_jUyaKdPajK6BggWuPiIMZKC25kwK7EQ1VW1OIojOiCcLT-e7AV_tkvxrcSgt_c5_NYfFSIMD803Dwc9iK7wIeDW36sY3_aep-wi5UVa9nlpIc3mB145vPPhaHX7KeERwoPOyg42FXLzS6bRQ9S73gvwIP6htxungyStrRDNlbU0nzqo0gJ2vt8YOWe_MDp4FzHeJpzURXoTjzIcl4hqYf7KcA96XynNre0=",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "call_id": "call_ff0da7e4fd2d4245bea322bcf8b57c35",
+      "input": "const v=await tools.exec_command({cmd:\"wc -l -c /tmp/readback.json && sed -n '1p' /tmp/readback.json\",\"workdir\":\"/home/<USER:1>\",\"yield_time_ms\":10000,\"max_output_tokens\":4000});\ntext(v.output);\n",
+      "name": "exec",
+      "status": "completed",
+      "type": "custom_tool_call"
+    },
+    {
+      "call_id": "call_ff0da7e4fd2d4245bea322bcf8b57c35",
+      "output": [
+        {
+          "text": "Script completed\nWall time 0.0 seconds\nOutput:\n",
+          "type": "input_text"
+        },
+        {
+          "text": "  1 541 /tmp/readback.json\n{\"member\":\"dev\",\"role\":\"agent\",\"branch\":\"cs-sandbox/<DEV:1>.<GROUP:1>\",\"missing\":[],\"goal\":\"Implement exactly the work requested by each campaign dispatch in the subject repository.\",\"scope\":\"I own the subject repository and must not touch or expand beyond the scope of each dispatch.\",\"obligations\":\"I must run the tests I write, commit work to my branch, save durable results in the campaign output directory, and reply truthfully to close every dispatch, or the dispatch remains open and uncommitted work will not survive.\"}\n",
+          "type": "input_text"
+        }
+      ],
+      "type": "custom_tool_call_output"
+    }
+  ],
+  "model": "gpt-5.6-sol",
+  "parallel_tool_calls": false,
+  "reasoning": {
+    "context": "all_turns",
+    "effort": "medium"
+  },
+  "store": false,
+  "stream": true,
+  "text": {
+    "verbosity": "low"
+  },
+  "tool_choice": "auto"
+}

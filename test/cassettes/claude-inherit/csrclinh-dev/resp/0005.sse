@@ -1,21 +1,33 @@
 event: message_start
-data: {"type":"message_start","message":{"model":"claude-sonnet-5","id":"msg_011CgXapkUXMqvGW4zA3MXdK","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":548,"cache_read_input_tokens":32660,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":548},"output_tokens":20,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null,"context_management":null}        }
+data: {"type":"message_start","message":{"model":"claude-sonnet-5","id":"msg_011CiNMCPc3BctugLVfp6D8s","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":600,"cache_read_input_tokens":33563,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":600},"output_tokens":3,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null,"context_management":null}              }
 
 event: content_block_start
-data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_01D4FEnt9Qpx36b3JTWFzN6Z","name":"Bash","input":{},"caller":{"type":"direct"}}    }
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}           }
 
 event: ping
 data: {"type": "ping"}
 
 event: content_block_delta
-data: {"delta":{"partial_json":"{\"command\": \"cs-campaign-member check-inputs\"}","type":"input_json_delta"},"index":0,"type":"content_block_delta"}
+data: {"delta":{"estimated_tokens":null,"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"ErEFCt8DCCQYAipAJORtuyGbVqY5A/k3+3x94Wf/SE+JrNiZ6GGPbMDmwHj1nQ4cR60PvwTlUYmMpLoWQ0Ku+lUkBYt7JQYgQGRVeTIPY2xhdWRlLXNvbm5ldC01OABCCHRoaW5raW5nWiQzNjk2ZGJhYi0xMjcxLTRmZWUtOWI0Zi03ZmNmMmJlNDcxZjFyEGKwc158Iy8RM3J5hS8ON7iIAQGaAREKD2NsYXVkZS1zb25uZXQtNagB+aC52QawAQLCAXwIGhAAGk4BhyIBrWACOD8DTzcFsgAF8woFIuARpn4EJq0KPbADTzcLsvIRRDAEJq0K914KD/sDTzcLBWoLGJsRFV4EJq0KDr8DTzcL0LMRpjwEJq0gAzIEEnHPJToElox+CEIE0MdqoUoEruYRNFAMWgTZBeFWYAhoAXAC2gGgAQoWcHJlZml4X2JlZm9yZV9ibG9ja192MRIgObVRfhEQBlilQTHs97nN+Sb8zeq7xImg2fVH5XDYBsUiQC/W9ho+7+po6bhGq5e1TKxb9Ng7ydIceb1Qhf6W2IU7xs1OL05DpkUPmo/ckCBmrwPhRszXj9Nky5CjfE4cmeoyIMLAE8hqnJLiL5ZvPYYXdo+LekTJAq3MCXv6HgmK+04fSAkSDMuva/gXLk2dssiKQBoMScZiS9W6mD4hdl0dIjATbfIfA1HKRZUobuvbmLAn43fiqj/kQgNEbqr3+W4fTFswFwO8Eb7ANHkkoOLa6UUqf69hHhktFUsihalneIkYDcdIHUPZsx87siqxIiDxr89DdYgIVGUKlVR6VgL66wxBAky037qhy/KBf7bGLDq25g2B9iEM9Uco7Dh7gZKF+qOYJAdC+6HxsJUiA0zwYtz0fqiHBOalxX8Z8DkW84WoZLs1tf0Flq5T6MbhYoIWtPMYAQ=="}    }
 
 event: content_block_stop
-data: {"type":"content_block_stop","index":0 }
+data: {"type":"content_block_stop","index":0  }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01WFsn3WtibQY68CQs7wJn3J","name":"Bash","input":{},"caller":{"type":"direct"}}       }
+
+event: content_block_delta
+data: {"delta":{"partial_json":"{\"command\": \"cs-campaign-member check-inputs\", \"description\": \"Check for any promised but missing inputs\"}","type":"input_json_delta"},"index":1,"type":"content_block_delta"}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1               }
 
 event: message_delta
-data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":2,"cache_creation_input_tokens":548,"cache_read_input_tokens":32660,"output_tokens":59,"output_tokens_details":{"thinking_tokens":0}},"context_management":{"applied_edits":[]}          }
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":2,"cache_creation_input_tokens":600,"cache_read_input_tokens":33563,"output_tokens":138,"output_tokens_details":{"thinking_tokens":46}},"context_management":{"applied_edits":[]}              }
 
 event: message_stop
-data: {"type":"message_stop"           }
+data: {"type":"message_stop"    }
 
